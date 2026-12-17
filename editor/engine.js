@@ -17,7 +17,7 @@ function defaultParams() {
     curve: { rgb: [[0, 0], [1, 1]], r: [[0, 0], [1, 1]], g: [[0, 0], [1, 1]], b: [[0, 0], [1, 1]] },
     sharp: 0, sharpMask: 0, nrL: 0, nrC: 0,
     vigAmt: 0, vigMid: 50, vigFeather: 50, grain: 0, grainSize: 25,
-    masks: [],
+    masks: [], heal: 0,
     geo: { rot: 0, flipX: false, flipY: false, angle: 0, crop: { cx: 0.5, cy: 0.5, w: 1, h: 1 }, aspect: 'free' }
   };
 }
@@ -149,13 +149,27 @@ precision highp float;
 in vec2 vUv; out vec4 o; uniform sampler2D uTex;
 void main(){ o = texture(uTex, vUv); }`;
 
+/* Khu nhieu giu canh (bilateral 7x7) - chay mot lan tren GPU, khong can mang/AI */
+const FS_DN = `#version 300 es
+precision highp float;
+in vec2 vUv; out vec4 o; uniform sampler2D uTex; uniform vec2 uPx; uniform float uSigR;
+void main(){
+  vec3 c = texture(uTex, vUv).rgb, acc = vec3(0.0); float ws = 0.0;
+  for(int j=-3;j<=3;j++) for(int i=-3;i<=3;i++){
+    vec3 s = texture(uTex, vUv + vec2(float(i),float(j))*uPx).rgb, d = s-c;
+    float w = exp(-dot(d,d)/(2.0*uSigR*uSigR)) * exp(-float(i*i+j*j)/8.0);
+    acc += s*w; ws += w;
+  }
+  o = vec4(acc/ws, 1.0);
+}`;
+
 const FS_MAIN = `#version 300 es
 precision highp float;
 in vec2 vUv; out vec4 fragColor;
-uniform sampler2D uSrc, uBlurS, uBlurL, uLut;
+uniform sampler2D uSrc, uBlurS, uBlurL, uLut, uAiTex, uDn; uniform int uShowMask, uMaskOut;
 // hinh hoc
 uniform vec2 uFrame, uCropCenterPx, uCropPx; uniform float uAngle; uniform vec2 uFlip; uniform int uRot; uniform float uAspect;
-uniform float uShowOutside;
+uniform float uShowOutside; uniform vec4 uView; uniform vec3 uBg; uniform float uLod;
 // anh
 uniform float uExp, uCon, uHl, uSh, uWh, uBk, uTex, uClar, uDehaze, uTemp, uTint, uVib, uSat;
 uniform float uSharp, uSharpMask, uNrL, uNrC;
@@ -163,7 +177,7 @@ uniform float uVigAmt, uVigMid, uVigFeather, uGrain; uniform vec2 uGrainCells;
 uniform int uBW, uUseLut;
 uniform vec3 uHSL[8];
 uniform vec4 uGrade[3]; uniform float uBal;
-uniform int uMaskN; uniform vec4 uMaskP[4], uMaskQ[4], uMaskA[4], uMaskB[4];
+uniform int uMaskN; uniform vec4 uMaskP[4], uMaskQ[4], uMaskA[4], uMaskB[4], uMaskC[4], uMaskD[4]; uniform vec3 uMaskHSL[32];
 
 vec3 s2l(vec3 c){ return mix(c/12.92, pow((c+0.055)/1.055, vec3(2.4)), step(vec3(0.04045), c)); }
 vec3 l2s(vec3 c){ c=max(c,vec3(0.0)); return mix(c*12.92, 1.055*pow(c, vec3(1.0/2.4))-0.055, step(vec3(0.0031308), c)); }
@@ -178,7 +192,9 @@ float hash12(vec2 p){ vec3 p3=fract(vec3(p.xyx)*0.1031); p3+=dot(p3,p3.yzx+33.33
 
 void main(){
   // ---- hinh hoc: toa do dau ra -> toa do anh goc ----
-  vec2 o = (vUv-0.5)*uCropPx;
+  vec2 ouv = uView.xy + vUv*uView.zw;
+  bool outView = (ouv.x<0.0||ouv.y<0.0||ouv.x>1.0||ouv.y>1.0);
+  vec2 o = (ouv-0.5)*uCropPx;
   vec2 d = uCropCenterPx + o - 0.5*uFrame;
   float ca=cos(uAngle), sa=sin(uAngle);
   d = vec2(ca*d.x + sa*d.y, -sa*d.x + ca*d.y);
@@ -192,43 +208,54 @@ void main(){
   bool outside = (sc.x<0.0||sc.y<0.0||sc.x>1.0||sc.y>1.0);
   sc = clamp(sc, vec2(0.0), vec2(1.0));
 
-  vec3 c0 = texture(uSrc, sc).rgb;
+  vec3 c0 = texture(uSrc, sc, uLod).rgb;
   vec3 bS = texture(uBlurS, sc).rgb;
   vec3 bL = texture(uBlurL, sc).rgb;
   float L0 = luma(c0), Lb = luma(bS), LbL = luma(bL);
 
   // ---- mat na cuc bo: cong them vao cac thanh truot ----
-  float dEv=0.0,dCon=0.0,dHl=0.0,dSh=0.0,dTemp=0.0,dSat=0.0,dClar=0.0;
+  vec4 aiv = texture(uAiTex, sc);
+  float showM = 0.0, outM = 0.0;
+  float dEv=0.0,dCon=0.0,dHl=0.0,dSh=0.0,dTemp=0.0,dSat=0.0,dClar=0.0,dWh=0.0,dBk=0.0,dTex=0.0,dDeh=0.0,dTint=0.0,dVib=0.0,dSharp=0.0,dNrL=0.0,dNrC=0.0;
+  float mw[4]=float[4](0.0,0.0,0.0,0.0);
   for(int i=0;i<4;i++){
     if(i>=uMaskN) break;
     vec4 P=uMaskP[i], Q=uMaskQ[i]; float m;
     if(Q.x<0.5){
       vec2 p0=P.xy*vec2(uAspect,1.0), p1=P.zw*vec2(uAspect,1.0); vec2 dd=p1-p0;
-      float t=clamp(dot(vUv*vec2(uAspect,1.0)-p0, dd)/max(dot(dd,dd),1.0e-6),0.0,1.0);
+      float t=clamp(dot(ouv*vec2(uAspect,1.0)-p0, dd)/max(dot(dd,dd),1.0e-6),0.0,1.0);
       m = 1.0-smoothstep(0.0,1.0,t);
+    } else if(Q.x>1.5){
+      float a = (i==0)?aiv.x:((i==1)?aiv.y:((i==2)?aiv.z:aiv.w));
+      float hh = mix(0.12,0.5,Q.y); m = smoothstep(0.5-hh,0.5+hh,a);
     } else {
-      vec2 q=(vUv-P.xy)/max(P.zw,vec2(1.0e-4)); float dist=length(q);
+      vec2 q=(ouv-P.xy)/max(P.zw,vec2(1.0e-4)); float dist=length(q);
       m = 1.0-smoothstep(clamp(1.0-Q.y,0.0,0.99),1.0,dist);
     }
     if(Q.z>0.5) m=1.0-m;
+    if(i==uShowMask) showM=m;
+    if(i==uMaskOut) outM=m;
     dEv+=m*uMaskA[i].x; dCon+=m*uMaskA[i].y; dHl+=m*uMaskA[i].z; dSh+=m*uMaskA[i].w;
-    dTemp+=m*uMaskB[i].x; dSat+=m*uMaskB[i].y; dClar+=m*uMaskB[i].z;
+    dTemp+=m*uMaskB[i].x; dSat+=m*uMaskB[i].y; dClar+=m*uMaskB[i].z; dTint+=m*uMaskB[i].w;
+    dWh+=m*uMaskC[i].x; dBk+=m*uMaskC[i].y; dTex+=m*uMaskC[i].z; dDeh+=m*uMaskC[i].w;
+    dVib+=m*uMaskD[i].x; dSharp+=m*uMaskD[i].y; dNrL+=m*uMaskD[i].z; dNrC+=m*uMaskD[i].w;
+    mw[i]=m;
   }
 
   // ---- giam nhieu ----
   vec3 c = c0;
-  if(uNrL>0.0){
-    float w = uNrL*(1.0-smoothstep(0.02,0.12,abs(L0-Lb)*(1.0-0.6*uNrL)));
-    c = mix(c, bS, clamp(w,0.0,1.0)*0.9);
-  }
-  if(uNrC>0.0){
-    float Lc = luma(c);
-    c = vec3(Lc) + mix(c-vec3(Lc), bS-vec3(luma(bS)), uNrC);
+  float nrl = clamp(uNrL+dNrL,0.0,1.0), nrc = clamp(uNrC+dNrC,0.0,1.0);
+  if(nrl>0.0 || nrc>0.0){
+    vec3 dnc = texture(uDn, sc).rgb;
+    float Lo = luma(c0), Ld = luma(dnc);
+    float Ln = mix(Lo, Ld, nrl);
+    vec3 ch = mix(c0-vec3(Lo), dnc-vec3(Ld), nrc);
+    c = vec3(Ln) + ch;
   }
 
   // ---- can bang trang + phoi sang (anh tuyen tinh) ----
   vec3 lin = s2l(clamp(c,0.0,1.0));
-  float tt=(uTemp+dTemp*100.0)/100.0, ti=uTint/100.0;
+  float tt=(uTemp+dTemp*100.0)/100.0, ti=(uTint+dTint*100.0)/100.0;
   vec3 gain = vec3(exp(0.32*tt+0.06*ti), exp(-0.16*ti), exp(-0.32*tt+0.06*ti));
   gain /= luma(gain);
   lin *= gain;
@@ -236,8 +263,8 @@ void main(){
   vec3 g = l2s(lin);
 
   // ---- dehaze ----
-  if(uDehaze!=0.0){
-    float k=uDehaze/100.0;
+  if(uDehaze+dDeh*100.0!=0.0){
+    float k=(uDehaze+dDeh*100.0)/100.0;
     if(k>0.0){
       float dark=min(min(bL.r,bL.g),bL.b);
       float t=clamp(1.0-k*0.9*dark/0.95,0.15,1.0);
@@ -258,7 +285,7 @@ void main(){
 
   // ---- vung sang / toi / trang / den ----
   float L = luma(g);
-  float hl=(uHl+dHl*100.0)/100.0, sh=(uSh+dSh*100.0)/100.0, wh=uWh/100.0, bk=uBk/100.0;
+  float hl=(uHl+dHl*100.0)/100.0, sh=(uSh+dSh*100.0)/100.0, wh=(uWh+dWh*100.0)/100.0, bk=(uBk+dBk*100.0)/100.0;
   float wHi=smoothstep(0.35,1.0,L), wSh=1.0-smoothstep(0.0,0.65,L);
   float L2=L;
   L2 += hl*0.42*wHi*L;
@@ -271,13 +298,13 @@ void main(){
   float dF=L0-Lb, dC=L0-LbL;
   float mid=clamp(1.0-pow(abs(2.0*luma(clamp(g,0.0,1.0))-1.0),2.0),0.0,1.0);
   float clar=(uClar+dClar*100.0)/100.0;
-  g += vec3(uTex/100.0*0.9*dF + clar*1.1*dC*mid);
+  g += vec3((uTex+dTex*100.0)/100.0*0.9*dF + clar*1.1*dC*mid);
 
   // ---- vibrance / saturation ----
   vec3 gc=clamp(g,0.0,1.0);
   vec3 hsv=rgb2hsv(gc);
   float Lg=luma(g);
-  float vib=uVib/100.0;
+  float vib=(uVib+dVib*100.0)/100.0;
   if(vib!=0.0){
     float skin=1.0-smoothstep(0.0,0.1,abs(hsv.x-0.07));
     float f = vib>0.0 ? 1.0+vib*(1.0-hsv.y)*(1.0-0.55*skin)*1.2 : 1.0+vib*(0.5+0.5*hsv.y);
@@ -295,6 +322,7 @@ void main(){
     for(int i=0;i<8;i++){ if(h>=cen[i]&&h<cen[i+1]){ a=i; bi=(i+1)%8; t=(h-cen[i])/(cen[i+1]-cen[i]); } }
     t=smoothstep(0.0,1.0,t);
     vec3 adj=mix(uHSL[a],uHSL[bi],t);
+    for(int i=0;i<4;i++){ if(i>=uMaskN) break; adj += mw[i]*mix(uMaskHSL[i*8+a],uMaskHSL[i*8+bi],t); }
     float ws=smoothstep(0.02,0.30,hsv.y)*smoothstep(0.02,0.12,hsv.z);
     if(adj!=vec3(0.0)){
       hsv.x=fract(hsv.x+adj.x*(30.0/360.0)*ws+1.0);
@@ -329,14 +357,15 @@ void main(){
   }
 
   // ---- lam net ----
-  if(uSharp>0.0){
+  float shp = clamp(uSharp+dSharp,0.0,1.5);
+  if(shp>0.0){
     float edge=smoothstep(uSharpMask*0.06,uSharpMask*0.06+0.04,abs(L0-Lb));
-    g += (c0-bS)*uSharp*1.6*mix(1.0,edge,step(0.001,uSharpMask));
+    g += (c0-bS)*shp*1.6*mix(1.0,edge,step(0.001,uSharpMask));
   }
 
   // ---- vignette ----
   if(uVigAmt!=0.0){
-    vec2 q=(vUv-0.5)*2.0; float r=length(q)/1.41421356;
+    vec2 q=(ouv-0.5)*2.0; float r=length(q)/1.41421356;
     float st=uVigMid*0.95, en=st+uVigFeather*0.9+0.05;
     float v=smoothstep(st,en,r);
     if(uVigAmt<0.0) g*=1.0+uVigAmt*v; else g=mix(g,vec3(1.0),uVigAmt*v*0.85);
@@ -344,15 +373,17 @@ void main(){
 
   // ---- hat nhieu (grain) ----
   if(uGrain>0.0){
-    vec2 gp=floor(vUv*uGrainCells);
+    vec2 gp=floor(ouv*uGrainCells);
     float n=hash12(gp)+hash12(gp+17.31)-1.0;
     float Lq=luma(clamp(g,0.0,1.0));
     g += n*uGrain*0.28*(1.0-pow(abs(2.0*Lq-1.0),3.0)*0.7);
   }
 
+  if(uShowMask>=0) g = mix(g, vec3(1.0,0.2,0.25), showM*0.5);
   // dither nhe de tranh bac thang mau
   g += (hash12(gl_FragCoord.xy)-0.5)/255.0;
-  fragColor = outside ? vec4(vec3(0.055)*uShowOutside, 1.0) : vec4(clamp(g,0.0,1.0),1.0);
+  if(uMaskOut>=0){ fragColor = vec4(vec3(outM),1.0); return; }
+  fragColor = outView ? vec4(uBg,1.0) : (outside ? vec4(vec3(0.055)*uShowOutside, 1.0) : vec4(clamp(g,0.0,1.0),1.0));
 }`;
 
 class Engine {
@@ -366,7 +397,8 @@ class Engine {
     this.prog = {
       main: this._prog(VS, FS_MAIN),
       blur: this._prog(VS, FS_BLUR),
-      copy: this._prog(VS, FS_COPY)
+      copy: this._prog(VS, FS_COPY),
+      dn: this._prog(VS, FS_DN)
     };
     const buf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -378,6 +410,7 @@ class Engine {
       if (loc >= 0) { gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0); }
     }
     this.lutTex = gl.createTexture();
+    this.aiTex = this._newTex(1, 1, gl.LINEAR); this.aiKey = '';
     this.lutKey = '';
     this.fbo = gl.createFramebuffer();
     this.sw = 0; this.sh = 0;
@@ -503,9 +536,50 @@ class Engine {
     return { w, h };
   }
 
+  /* Mat na AI (kenh R,G,B,A ung voi mat na so 0..3), toa do theo anh nguon. list: [{w,h,data} hoac null] */
+  setAiMasks(list, key) {
+    const gl = this.gl;
+    key = key || '';
+    if (key === this.aiKey) return;
+    this.aiKey = key;
+    const first = list.find((x) => x);
+    gl.bindTexture(gl.TEXTURE_2D, this.aiTex);
+    if (!first) { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); return; }
+    const W = first.w, H = first.h, px = new Uint8Array(W * H * 4);
+    list.slice(0, 4).forEach((mk, c) => {
+      if (!mk) return;
+      for (let y = 0; y < H; y++) {
+        const sy = Math.min(mk.h - 1, Math.floor(y * mk.h / H));
+        for (let x = 0; x < W; x++) { const sx = Math.min(mk.w - 1, Math.floor(x * mk.w / W)); px[(y * W + x) * 4 + c] = mk.data[sy * mk.w + sx]; }
+      }
+    });
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, W, H, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  }
+
+  /* Anh da khu nhieu (tao khi can, tai su dung cho den khi doi anh nguon) */
+  ensureDn() {
+    if (this.tex.dn || !this.tex.src) return;
+    const gl = this.gl, w = this.sw, h = this.sh;
+    const a = this._newTex(w, h, gl.LINEAR), b = this._newTex(w, h, gl.LINEAR);
+    const step = Math.max(1, Math.max(w, h) / 2400);
+    const run = (from, to, sig) => this._pass(this.prog.dn, to, w, h, (u) => {
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, from); gl.uniform1i(u.uTex, 0);
+      gl.uniform2f(u.uPx, step / w, step / h); gl.uniform1f(u.uSigR, sig);
+    });
+    run(this.tex.src, a, 0.09); run(a, b, 0.07);
+    gl.deleteTexture(a);
+    this.tex.dn = b;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
   freeSource() {
     const gl = this.gl;
-    for (const k of ['src', 'blurS', 'blurL']) { if (this.tex[k]) gl.deleteTexture(this.tex[k]); this.tex[k] = null; }
+    for (const k of ['src', 'blurS', 'blurL', 'dn']) { if (this.tex[k]) gl.deleteTexture(this.tex[k]); this.tex[k] = null; }
   }
 
   destroy() {
@@ -562,6 +636,7 @@ class Engine {
     if (!toFbo) {
       if (this.canvas.width !== W || this.canvas.height !== H) { this.canvas.width = W; this.canvas.height = H; }
     }
+    if (p.nrL > 0 || p.nrC > 0 || (p.masks || []).some((m) => m.adj && (m.adj.nrL || m.adj.nrC))) this.ensureDn();
     const use = this._lut(p);
     let target = null;
     if (toFbo) {
@@ -574,7 +649,8 @@ class Engine {
     const P = this.prog.main;
     this._pass(P, target, W, H, (u) => {
       const bt = (unit, tex, name) => { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, tex); gl.uniform1i(u[name], unit); };
-      bt(0, this.tex.src, 'uSrc'); bt(1, this.tex.blurS, 'uBlurS'); bt(2, this.tex.blurL, 'uBlurL'); bt(3, this.lutTex, 'uLut');
+      bt(0, this.tex.src, 'uSrc'); bt(1, this.tex.blurS, 'uBlurS'); bt(2, this.tex.blurL, 'uBlurL'); bt(3, this.lutTex, 'uLut'); bt(4, this.aiTex, 'uAiTex'); bt(5, this.tex.dn || this.tex.src, 'uDn');
+      gl.uniform1i(u.uShowMask, opts.showMask == null ? -1 : opts.showMask); gl.uniform1i(u.uMaskOut, opts.maskOut == null ? -1 : opts.maskOut);
       gl.uniform1i(u.uUseLut, use);
       gl.uniform2f(u.uFrame, fw, fh);
       gl.uniform2f(u.uCropCenterPx, geo.crop.cx * fw, geo.crop.cy * fh);
@@ -584,6 +660,9 @@ class Engine {
       gl.uniform1i(u.uRot, geo.rot % 4);
       gl.uniform1f(u.uAspect, (geo.crop.w * fw) / (geo.crop.h * fh));
       gl.uniform1f(u.uShowOutside, opts.showOutside ? 1 : 0);
+      const vw = opts.view || [0, 0, 1, 1]; gl.uniform4f(u.uView, vw[0], vw[1], vw[2], vw[3]);
+      const bg = opts.bg || [0, 0, 0]; gl.uniform3f(u.uBg, bg[0], bg[1], bg[2]);
+      gl.uniform1f(u.uLod, -0.5);
       const f = (n, v) => gl.uniform1f(u[n], v);
       f('uExp', p.exposure); f('uCon', p.contrast); f('uHl', p.highlights); f('uSh', p.shadows);
       f('uWh', p.whites); f('uBk', p.blacks); f('uTex', p.texture); f('uClar', p.clarity); f('uDehaze', p.dehaze);
@@ -604,15 +683,20 @@ class Engine {
       f('uBal', p.grade.balance / 100);
       const ms = p.masks.slice(0, 4);
       gl.uniform1i(u.uMaskN, ms.length);
-      const MP = new Float32Array(16), MQ = new Float32Array(16), MA = new Float32Array(16), MB = new Float32Array(16);
+      const MP = new Float32Array(16), MQ = new Float32Array(16), MA = new Float32Array(16), MB = new Float32Array(16), MC = new Float32Array(16), MD = new Float32Array(16), MH = new Float32Array(96);
       ms.forEach((m, i) => {
-        if (m.type === 'lin') { MP.set([m.x0, m.y0, m.x1, m.y1], i * 4); MQ.set([0, 0, m.invert ? 1 : 0, 0], i * 4); }
+        if (m.type === 'ai') { MP.set([0, 0, 1, 1], i * 4); MQ.set([2, m.soft == null ? 0.3 : m.soft, m.invert ? 1 : 0, 0], i * 4); }
+        else if (m.type === 'lin') { MP.set([m.x0, m.y0, m.x1, m.y1], i * 4); MQ.set([0, 0, m.invert ? 1 : 0, 0], i * 4); }
         else { MP.set([m.cx, m.cy, Math.max(m.rx, 0.001), Math.max(m.ry, 0.001)], i * 4); MQ.set([1, m.feather, m.invert ? 1 : 0, 0], i * 4); }
         const a = m.adj;
         MA.set([a.exposure, a.contrast / 100, a.highlights / 100, a.shadows / 100], i * 4);
-        MB.set([a.temp / 100, a.saturation / 100, a.clarity / 100, 0], i * 4);
+        const z = (v) => (v || 0) / 100;
+        MB.set([a.temp / 100, a.saturation / 100, a.clarity / 100, z(a.tint)], i * 4);
+        MC.set([z(a.whites), z(a.blacks), z(a.texture), z(a.dehaze)], i * 4);
+        MD.set([z(a.vibrance), z(a.sharp), z(a.nrL), z(a.nrC)], i * 4);
+        if (a.hsl) for (let k = 0; k < 8; k++) { MH[(i * 8 + k) * 3] = z(a.hsl.h[k]); MH[(i * 8 + k) * 3 + 1] = z(a.hsl.s[k]); MH[(i * 8 + k) * 3 + 2] = z(a.hsl.l[k]); }
       });
-      gl.uniform4fv(u.uMaskP, MP); gl.uniform4fv(u.uMaskQ, MQ); gl.uniform4fv(u.uMaskA, MA); gl.uniform4fv(u.uMaskB, MB);
+      gl.uniform4fv(u.uMaskP, MP); gl.uniform4fv(u.uMaskQ, MQ); gl.uniform4fv(u.uMaskA, MA); gl.uniform4fv(u.uMaskB, MB); gl.uniform4fv(u.uMaskC, MC); gl.uniform4fv(u.uMaskD, MD); gl.uniform3fv(u.uMaskHSL, MH);
     }, !toFbo);
   }
 
