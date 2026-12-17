@@ -5,7 +5,7 @@
 let aiMasks = {};            // id -> {w,h,data}  (mat na AI, toa do theo anh nguon)
 let maskVis = true;          // to mau do len vung chon khi dang o tab Mat na
 let healPatches = [], healApplied = 0;     // cac mieng vá (xoa vat the / khu nhieu) da ap vao anh goc
-const heal = { strokes: [], cur: null, brush: 22, method: 'ai' };
+const heal = { strokes: [], redoS: [], cur: null, brush: 22, method: 'ai' };
 const dn = { size: 640, strength: 0.85 };
 
 const aiRev = {};
@@ -14,7 +14,7 @@ function syncAi(e) {
   const ms = params.masks.slice(0, 4);
   e.setAiMasks(ms.map((m) => (m.type === 'ai' ? aiMasks[m.id] || null : null)), ms.map((m) => (m.type === 'ai' ? m.id + ':' + (aiRev[m.id] || 0) : '-')).join('|'));
 }
-function resetTools() { aiMasks = {}; healPatches = []; healApplied = 0; heal.strokes = []; heal.cur = null; for (const k in brushHistory) delete brushHistory[k]; brushCur = null; }
+function resetTools() { aiMasks = {}; healPatches = []; healApplied = 0; heal.strokes = []; heal.redoS = []; heal.cur = null; for (const k in brushHistory) delete brushHistory[k]; brushCur = null; }
 
 /* ------------------------------ hop thoai tien trinh ------------------------------ */
 function aiProgress(title) {
@@ -115,15 +115,15 @@ function panelHeal(f) {
   f.appendChild(sec('Chọn cách xoá'));
   f.appendChild(chips([['ai', 'AI MI-GAN'], ['off', 'Offline (không AI)']], heal.method, (v) => { heal.method = v; renderPanel(); }));
   f.appendChild(h('div', 'note', heal.method === 'ai'
-    ? 'AI MI-GAN (mô hình chuyên xoá vật thể, đã đóng gói sẵn trong app, chạy ngay trên máy): vẽ lại vùng xoá cho liền mạch, hợp vật lớn hoặc nền có hoa văn. Chỉ vùng được tô bị thay, phần còn lại giữ nguyên từng điểm ảnh.'
+    ? 'AI MI-GAN (mô hình chuyên xoá vật thể, đã tải về máy, chạy ngay trên máy không cần mạng): vẽ lại vùng xoá cho liền mạch, hợp vật lớn hoặc nền có hoa văn. Chỉ vùng được tô bị thay, phần còn lại giữ nguyên từng điểm ảnh.'
     : 'Offline (tổng hợp hoạ tiết từ vùng xung quanh, không dùng AI): rất nhanh và nhẹ, hợp mụn, bụi, dây điện, vật nhỏ trên nền đều. Vật lớn có thể lặp hoạ tiết.'));
   f.appendChild(sec('Cỡ cọ'));
   f.appendChild(chips([[8, 'Nhỏ'], [22, 'Vừa'], [42, 'Lớn'], [70, 'Rất lớn']], heal.brush, (v) => { heal.brush = v; renderPanel(); }));
   const r = h('div', 'row'); r.style.marginTop = '10px';
-  const go = h('button', 'chip on', 'Xoá'), un = h('button', 'chip', 'Bỏ nét cuối'), cl = h('button', 'chip', 'Xoá hết nét');
+  const go = h('button', 'chip on', 'Xoá'), un = h('button', 'chip', 'Hoàn tác nét'), cl = h('button', 'chip', 'Xoá hết nét');
   go.onclick = runHeal;
-  un.onclick = () => { heal.strokes.pop(); drawOverlay(); };
-  cl.onclick = () => { heal.strokes = []; drawOverlay(); };
+  un.onclick = () => undo();
+  cl.onclick = () => { heal.redoS = heal.strokes.slice().reverse(); heal.strokes = []; drawOverlay(); updUndo(); };
   r.append(go, un, cl); f.appendChild(r);
   f.appendChild(h('div', 'note', 'Đã xoá: ' + healApplied + ' lần (hoàn tác bằng nút ↶ phía trên). Xoá xong ảnh KHÔNG bị giảm độ phân giải: chỉ những điểm ảnh trong nét tô bị thay, kích thước ảnh và mọi chỗ khác giữ nguyên.'));
 }
@@ -143,7 +143,7 @@ function healPoint(e) {
 }
 function healBegin(e) { const R = uvRect(); heal.cur = { r: heal.brush / R.w, pts: [healPoint(e)] }; drawOverlay(); }
 function healMove(e) { if (!heal.cur) return; const p = healPoint(e), l = heal.cur.pts[heal.cur.pts.length - 1], R = uvRect(); if (Math.hypot((p[0] - l[0]) * R.w, (p[1] - l[1]) * R.h) > 2) { heal.cur.pts.push(p); drawOverlay(); } }
-function healEnd() { if (heal.cur) { heal.strokes.push(heal.cur); heal.cur = null; drawOverlay(); } }
+function healEnd() { if (heal.cur) { heal.strokes.push(heal.cur); heal.cur = null; heal.redoS = []; drawOverlay(); updUndo(); } }
 function healCancel() { if (heal.cur) { heal.cur = null; drawOverlay(); } }
 
 async function runHeal() {
@@ -189,7 +189,7 @@ async function runHeal() {
       const a = hole[i] ? 1 : Math.min(1, sd[i * 4 + 3] / 255 * 1.2);
       if (a > 0) for (let c = 0; c < 3; c++) out[i * 4 + c] = prev.data[i * 4 + c] * (1 - a) + res[i * 4 + c] * a;
     }
-    heal.strokes = [];
+    heal.strokes = []; heal.redoS = [];
     pushPatch(x0, y0, cw, ch, prev, out);
     toast('Đã xoá xong');
   } catch (e) { aiErr(e); } finally { P.close(); drawOverlay(); }

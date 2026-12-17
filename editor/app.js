@@ -52,7 +52,9 @@ let eng = null, master = null, fileName = 'anh';
 let params = defaultParams();
 let tab = 'light';
 let hist = [], hi = -1;
-let showBefore = false, showHisto = false;
+let showBefore = false, showHisto = false, sliderOn = false;
+/* khi dang keo thanh truot: tam an lop to do cua mat na de nhin ro anh that */
+function sliderHold(v) { if (sliderOn === v) return; sliderOn = v; if (tab === 'mask' && master) requestRender(); }
 let zoom = { s: 1, x: 0, y: 0 };
 let sub = { hsl: 'h', zone: 'sh', curve: 'rgb', mask: -1 };
 let lastHist = null, clipboard = null;
@@ -118,14 +120,26 @@ function commit() {
   hi = hist.length - 1; updUndo();
   if (typeof markDirty === 'function') markDirty();
 }
-function updUndo() { $('#btnUndo').disabled = hi <= 0; $('#btnRedo').disabled = hi >= hist.length - 1; }
+const healStrokeMode = () => { try { return tab === 'heal' && !!heal; } catch (e) { return false; } };
+function updUndo() {
+  const hs = healStrokeMode();
+  $('#btnUndo').disabled = !(hi > 0 || (hs && heal.strokes.length));
+  $('#btnRedo').disabled = !(hi < hist.length - 1 || (hs && heal.redoS && heal.redoS.length));
+}
 function restore() {
   params = mergeParams(JSON.parse(hist[hi]));
   syncHeal(); if (typeof syncBrush === 'function') syncBrush();
   updUndo(); renderPanel(); requestRender();
 }
-function undo() { if (hi > 0) { hi--; restore(); } }
-function redo() { if (hi < hist.length - 1) { hi++; restore(); } }
+/* o tab "Xoa vat the": hoan tac / lam lai tung net to truoc, het net to moi den cac buoc da luu */
+function undo() {
+  if (healStrokeMode() && heal.strokes.length) { (heal.redoS = heal.redoS || []).push(heal.strokes.pop()); drawOverlay(); updUndo(); return; }
+  if (hi > 0) { hi--; restore(); }
+}
+function redo() {
+  if (healStrokeMode() && heal.redoS && heal.redoS.length) { heal.strokes.push(heal.redoS.pop()); drawOverlay(); updUndo(); return; }
+  if (hi < hist.length - 1) { hi++; restore(); }
+}
 
 /* ------------------------------ ve anh ------------------------------ */
 let raf = 0;
@@ -153,7 +167,7 @@ function doRender() {
   eng.render(renderParams(), {
     geo: renderGeo(), showOutside: tab === 'crop', width: W, height: H,
     clip: vt.clip,
-    showMask: (tab === 'mask' && maskVis && !showBefore && sub.mask >= 0 && sub.mask < params.masks.length) ? sub.mask : null,
+    showMask: (tab === 'mask' && maskVis && !showBefore && !sliderOn && sub.mask >= 0 && sub.mask < params.masks.length) ? sub.mask : null,
     view: [-R.x / R.w, -R.y / R.h, sr.width / R.w, sr.height / R.h], bg: [8 / 255, 8 / 255, 10 / 255]
   });
   drawOverlay();
@@ -352,19 +366,19 @@ function S(label, path, min, max, step, opt) {
   track.addEventListener('pointerdown', (e) => {
     const w = track.getBoundingClientRect();
     drag = { x: e.clientX, y: e.clientY, v: getP(path), w: w.width, on: false, id: e.pointerId };
-    if (e.pointerType === 'mouse') { drag.on = true; track.setPointerCapture(e.pointerId); drag.v = min + clamp((e.clientX - w.left) / w.width, 0, 1) * (max - min); drag.x = e.clientX; apply(drag.v); }
+    if (e.pointerType === 'mouse') { drag.on = true; sliderHold(true); track.setPointerCapture(e.pointerId); drag.v = min + clamp((e.clientX - w.left) / w.width, 0, 1) * (max - min); drag.x = e.clientX; apply(drag.v); }
   });
   track.addEventListener('pointermove', (e) => {
     if (!drag) return;
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     if (!drag.on) {
-      if (Math.abs(dx) > 6 && Math.abs(dx) > Math.abs(dy)) { drag.on = true; drag.x = e.clientX; track.setPointerCapture(e.pointerId); }
+      if (Math.abs(dx) > 6 && Math.abs(dx) > Math.abs(dy)) { drag.on = true; sliderHold(true); drag.x = e.clientX; track.setPointerCapture(e.pointerId); }
       return;
     }
     apply(drag.v + (e.clientX - drag.x) / drag.w * (max - min));
   });
-  const end = () => { if (drag && drag.on) commit(); drag = null; };
-  track.addEventListener('pointerup', end); track.addEventListener('pointercancel', () => { drag = null; });
+  const end = () => { if (drag && drag.on) commit(); drag = null; sliderHold(false); };
+  track.addEventListener('pointerup', end); track.addEventListener('pointercancel', () => { drag = null; sliderHold(false); });
   let lt = 0;
   $('.sl-h', el).addEventListener('pointerdown', () => {   // chạm đúp vào nhãn = về mặc định
     const n = performance.now();
@@ -1026,7 +1040,7 @@ function setTab(id) {
   const was = tab; tab = id;
   if (was === 'crop' || id === 'crop') resetZoom();
   if (id === 'crop' && params.geo.crop.w >= 0.999 && params.geo.crop.h >= 0.999 && params.geo.aspect !== 'free') { /* giu nguyen */ }
-  renderPanel();
+  renderPanel(); updUndo();
   panel.scrollTop = 0;
   requestAnimationFrame(() => { requestRender(); layout(); });
   scheduleHisto();
@@ -1121,10 +1135,12 @@ if (AND) $('#webHint').style.display = 'none';
 /* ------------------------------ xuat anh ------------------------------ */
 async function exportDialog(batch) {
   if (!master) return;
+  if (!Array.isArray(batch)) batch = null;
   const o = await modal((box, close) => {
     box.appendChild(h('h3', '', batch ? 'Xuất ' + batch.length + ' ảnh' : 'Lưu ảnh'));
     if (batch) box.appendChild(h('p', 'note', 'Mỗi ảnh được xuất theo chỉnh sửa riêng của nó (kể cả khung cắt). Ảnh chưa chỉnh sẽ xuất như bản gốc.'));
     let q = 92, side = 0;
+    try { const sv = JSON.parse(localStorage.getItem('pt_export') || 'null'); if (sv) { q = clamp(+sv.q || 92, 50, 100); side = [0, 3000, 2048, 1080].includes(sv.side) ? sv.side : 0; } } catch (e) { }
     const [fw, fh] = frameSize(master.width, master.height, params.geo.rot);
     const full = Math.max(fw * params.geo.crop.w, fh * params.geo.crop.h);
     const soc = params.geo.aspect.indexOf('s:') === 0 ? SOC[params.geo.aspect.slice(2)] : null;
@@ -1151,7 +1167,11 @@ async function exportDialog(batch) {
     if (cutIdx >= 0) { const tg = toggle('Nền trong suốt (PNG, giữ chủ thể)', false, () => { }); tg.onclick = () => { cut = !cut; tg.classList.toggle('on', cut); }; box.appendChild(tg); }
     const acts = h('div', 'acts');
     const no = h('button', 'btn', 'Huỷ'), ok = h('button', 'btn acc', 'Lưu ảnh');
-    no.onclick = () => close(null); ok.onclick = () => close({ q: q / 100, side, cut: cut ? cutIdx : -1 });
+    no.onclick = () => close(null);
+    ok.onclick = () => {
+      try { if ([0, 3000, 2048, 1080].includes(side)) localStorage.setItem('pt_export', JSON.stringify({ q, side })); } catch (e) { }   // nho cai dat xuat lan sau
+      close({ q: q / 100, side, cut: cut ? cutIdx : -1 });
+    };
     acts.append(no, ok); box.appendChild(acts);
   });
   if (!o) return;
@@ -1194,7 +1214,7 @@ let saveWait = null;
 async function saveOut(blob, name) {
   if (AND && AND.luuMoi) {
     const buf = new Uint8Array(await blob.arrayBuffer());
-    const done = new Promise((res) => { saveWait = res; });
+    const done = new Promise((res) => { saveWait = res; setTimeout(() => { if (saveWait === res) { saveWait = null; res({ ok: false, error: 'hết thời gian chờ lưu ảnh, hãy thử lại' }); } }, 90000); });
     if (AND.datExif) AND.datExif(curExif ? JSON.stringify(curExif) : '');
     AND.luuMoi(name);
     const CH = 3 * 65536;
@@ -1231,7 +1251,7 @@ window.onLuuXong = (j) => {
 };
 
 /* ------------------------------ nut tren thanh tren ------------------------------ */
-$('#btnUndo').onclick = undo; $('#btnRedo').onclick = redo; $('#btnSave').onclick = exportDialog;
+$('#btnUndo').onclick = undo; $('#btnRedo').onclick = redo; $('#btnSave').onclick = () => exportDialog();
 (function compare() {
   const b = $('#btnBefore');
   const on = (e) => { e.preventDefault(); setCompare(true); };
