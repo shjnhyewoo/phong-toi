@@ -168,7 +168,7 @@ function checkRes() {
   if (!eng || !master) return;
   const R = uvRect(), [ow] = eng.outputSize(renderGeo());
   const cur = Math.max(eng.sw, eng.sh), mlong = Math.max(master.width, master.height);
-  const cap = Math.min(window.AND ? 4096 : 5120, mlong, eng.maxTex);
+  const cap = Math.min(AND ? 4096 : 5120, mlong, eng.maxTex);
   const need = cur * (R.w * cvDpr() / ow);
   const pick = (x) => { for (const s of RES_STEPS) if (s >= x) return Math.min(s, cap); return cap; };
   let want = cur;
@@ -230,6 +230,13 @@ function applyView() {
 function resetZoom() { zoom = { s: 1, x: 0, y: 0 }; applyView(); }
 new ResizeObserver(() => { layout(); }).observe(stage);
 
+/* xem anh goc (giu nut "so sanh" hoac giu ngon tay len anh) */
+function setCompare(v) {
+  if (v && !master) return;
+  if (!!v === showBefore) return;
+  showBefore = !!v; $('#badge').style.display = v ? 'block' : 'none'; $('#btnBefore').classList.toggle('on', !!v); requestRender(); drawOverlay();
+}
+stage.addEventListener('contextmenu', (e) => e.preventDefault());
 /* cử chỉ: kéo, chụm, nhấn đúp, lăn chuột */
 (function gestures() {
   const ptrs = new Map(); let g = null, lastTap = 0, lastTapPos = null;
@@ -245,8 +252,12 @@ new ResizeObserver(() => { layout(); }).observe(stage);
     if (p.length === 1 && tab === 'heal') { g = { type: 'paint' }; healBegin({ clientX: p[0].x, clientY: p[0].y }); }
     else if (p.length === 1 && vt.rgb && !vt.wb) { g = { type: 'probe', moved: true }; probeAt(p[0].x, p[0].y); }
     else if (p.length === 1 && brushActive()) { g = { type: 'bpaint' }; brushBegin({ clientX: p[0].x, clientY: p[0].y }); }
-    else if (p.length === 1) g = { type: 'pan', x0: p[0].x, y0: p[0].y, px: zoom.x, py: zoom.y, t: performance.now(), moved: false };
-    else if (p.length >= 2) { healCancel(); brushEnd(); g = { type: 'pinch', d0: dist(p[0], p[1]), s0: zoom.s, mid: { x: (p[0].x + p[1].x) / 2, y: (p[0].y + p[1].y) / 2 }, px: zoom.x, py: zoom.y, moved: true }; }
+    else if (p.length === 1) {
+      g = { type: 'pan', x0: p[0].x, y0: p[0].y, px: zoom.x, py: zoom.y, t: performance.now(), moved: false };
+      // giu yen ngon tay ~0,4 giay -> xem anh goc, tha ra -> tro ve anh da chinh
+      const gg = g; gg.hold = setTimeout(() => { if (g === gg && gg.type === 'pan' && !gg.moved && ptrs.size === 1) { gg.type = 'hold'; setCompare(true); if (navigator.vibrate) navigator.vibrate(12); } }, 380);
+    }
+    else if (p.length >= 2) { healCancel(); brushEnd(); setCompare(false); g = { type: 'pinch', d0: dist(p[0], p[1]), s0: zoom.s, mid: { x: (p[0].x + p[1].x) / 2, y: (p[0].y + p[1].y) / 2 }, px: zoom.x, py: zoom.y, moved: true }; }
   }
   stage.addEventListener('pointermove', (e) => {
     if (!ptrs.has(e.pointerId) || !g) return;
@@ -257,7 +268,7 @@ new ResizeObserver(() => { layout(); }).observe(stage);
     else if (g.type === 'bpaint' && p.length === 1) brushMove({ clientX: p[0].x, clientY: p[0].y });
     else if (g.type === 'pan' && p.length === 1) {
       const dx = p[0].x - g.x0, dy = p[0].y - g.y0;
-      if (Math.hypot(dx, dy) > 6) g.moved = true;
+      if (Math.hypot(dx, dy) > 10) { g.moved = true; clearTimeout(g.hold); }
       if (zoom.s > 1) { zoom.x = g.px + dx; zoom.y = g.py + dy; applyView(); }
     } else if (g.type === 'pinch' && p.length >= 2) {
       const d = dist(p[0], p[1]), ns = clamp(g.s0 * d / Math.max(g.d0, 1), 1, 14);
@@ -273,6 +284,8 @@ new ResizeObserver(() => { layout(); }).observe(stage);
   const up = (e) => {
     if (!ptrs.has(e.pointerId)) return;
     const wasPan = g && g.type === 'pan' && ptrs.size === 1;
+    if (g) clearTimeout(g.hold);
+    if (g && g.type === 'hold') setCompare(false);
     if (g && g.type === 'paint') healEnd();
     if (g && g.type === 'bpaint') brushEnd();
     ptrs.delete(e.pointerId);
@@ -1104,7 +1117,6 @@ $('#file').onchange = (e) => {
 $('#btnPick').onclick = pickImage; $('#btnOpen').onclick = () => goHome();
 ['dragover', 'drop'].forEach((ev) => document.addEventListener(ev, (e) => { e.preventDefault(); if (ev === 'drop' && e.dataTransfer.files[0]) loadBlob(e.dataTransfer.files[0], e.dataTransfer.files[0].name); }));
 if (AND) $('#webHint').style.display = 'none';
-if (AND && AND.moHinhCo) { $('#btnAi').hidden = false; $('#btnAi').onclick = () => modelManager(); }
 
 /* ------------------------------ xuat anh ------------------------------ */
 async function exportDialog(batch) {
@@ -1222,8 +1234,8 @@ window.onLuuXong = (j) => {
 $('#btnUndo').onclick = undo; $('#btnRedo').onclick = redo; $('#btnSave').onclick = exportDialog;
 (function compare() {
   const b = $('#btnBefore');
-  const on = (e) => { if (!master) return; e.preventDefault(); showBefore = true; $('#badge').style.display = 'block'; b.classList.add('on'); requestRender(); };
-  const off = () => { if (!showBefore) return; showBefore = false; $('#badge').style.display = 'none'; b.classList.remove('on'); requestRender(); };
+  const on = (e) => { e.preventDefault(); setCompare(true); };
+  const off = () => setCompare(false);
   b.addEventListener('pointerdown', on); b.addEventListener('pointerup', off); b.addEventListener('pointerleave', off); b.addEventListener('pointercancel', off);
   b.addEventListener('contextmenu', (e) => e.preventDefault());
 })();
