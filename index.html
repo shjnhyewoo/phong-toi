@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Phòng Tối – Tải app chỉnh ảnh Android</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #0e0e10; color: #ececf0; line-height: 1.55; }
+    main { max-width: 520px; margin: 0 auto; padding: 28px 18px 40px; }
+    .logo { width: 84px; height: 84px; border-radius: 20px; background: #101012; border: 1px solid rgba(124,192,255,.3); display: flex; align-items: center; justify-content: center; margin: 0 auto 14px; }
+    h1 { font-size: 1.35rem; text-align: center; margin: 0 0 4px; }
+    .sub { text-align: center; color: #8d8d96; margin: 0 0 22px; font-size: .95rem; }
+    .btn { display: block; text-align: center; background: #5aa9ff; color: #04121f; text-decoration: none; font-weight: 700; font-size: 1.1rem; padding: 16px 12px; border-radius: 14px; }
+    .btn.alt { background: #26262a; color: #ececf0; font-weight: 600; margin-top: 10px; font-size: 1rem; padding: 13px 12px; }
+    .ver { text-align: center; color: #8d8d96; font-size: .88rem; margin: 10px 0 26px; }
+    .card { background: rgba(255,255,255,.05); border: 1px solid rgba(124,192,255,.17); border-radius: 14px; padding: 16px 18px; margin-bottom: 14px; }
+    h2 { font-size: 1rem; margin: 0 0 8px; color: #7cc0ff; }
+    ol, ul { margin: 0; padding-left: 20px; }
+    li { margin-bottom: 6px; }
+    a { color: #7cc0ff; }
+  </style>
+</head>
+<body>
+<main>
+  <div class="logo">
+    <svg width="60" height="60" viewBox="0 0 100 100" aria-hidden="true"><g stroke="#7cc0ff" fill="none" stroke-linecap="round"><circle cx="50" cy="50" r="44" stroke-width="6"/><g stroke-width="5"><path d="M50 6 L68 40"/><path d="M89 28 L51 36"/><path d="M89 72 L63 52"/><path d="M50 94 L32 60"/><path d="M11 72 L49 64"/><path d="M11 28 L37 48"/></g></g></svg>
+  </div>
+  <h1>Phòng Tối</h1>
+  <p class="sub">Chỉnh ảnh kiểu Camera Raw ngay trên điện thoại Android</p>
+
+  <a class="btn" href="app/PhongToi.apk" download>Tải ứng dụng (APK)</a>
+  <a class="btn alt" href="editor/">Dùng thử ngay trên trình duyệt</a>
+  <p class="ver" id="ver">Cần Android 7.0 trở lên</p>
+
+  <div class="card">
+    <h2>Cài lần đầu</h2>
+    <ol>
+      <li>Bấm <b>Tải ứng dụng</b>, đợi tải xong rồi bấm vào file vừa tải.</li>
+      <li>Nếu Android hỏi, bật <b>Cho phép cài từ nguồn này</b> cho trình duyệt đang dùng.</li>
+      <li>Nếu Play Protect cảnh báo "chưa được quét", chọn <b>Vẫn cài đặt</b>.</li>
+      <li>Mở app, bấm <b>Chọn ảnh</b> và bắt đầu chỉnh.</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <h2>Cập nhật về sau</h2>
+    <p style="margin:0">Không cần vào trang này nữa. Khi mở app có mạng, app tự báo nếu có bản mới; hoặc bấm <b>⋮ → Kiểm tra cập nhật</b>. Bấm <b>Tải và cài</b>, Android sẽ hỏi xác nhận.</p>
+  </div>
+
+  <div class="card">
+    <h2>Lưu ý</h2>
+    <ul>
+      <li>Ảnh được xử lý hoàn toàn trên máy, không gửi đi đâu. App chỉ dùng mạng để kiểm tra bản cập nhật.</li>
+      <li>Ảnh đã chỉnh lưu vào thư viện, thư mục <b>Pictures/PhongToi</b>. Ảnh gốc không bị sửa.</li>
+      <li>Ảnh RAW (DNG) và HEIC được Android đọc thành ảnh 8-bit rồi mới chỉnh.</li>
+    </ul>
+  </div>
+</main>
+<script>
+  fetch('app/version.json?t=' + Date.now(), { cache: 'no-store' })
+    .then(function (r) { return r.json(); })
+    .then(function (j) { document.getElementById('ver').textContent = 'Phiên bản ' + j.versionName + ' · Android 7.0 trở lên'; })
+    .catch(function () {});
+</script>
+</body>
+</html>

@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#101012">
+<title>Phòng Tối – Chỉnh ảnh</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header id="top">
+    <button id="btnOpen" class="ib" aria-label="Mở ảnh khác"></button>
+    <div class="spacer"></div>
+    <button id="btnUndo" class="ib" aria-label="Hoàn tác" disabled></button>
+    <button id="btnRedo" class="ib" aria-label="Làm lại" disabled></button>
+    <button id="btnBefore" class="ib" aria-label="Giữ để xem ảnh gốc"></button>
+    <button id="btnHisto" class="ib" aria-label="Biểu đồ"></button>
+    <button id="btnMenu" class="ib" aria-label="Thêm"></button>
+    <button id="btnSave" class="pri">Lưu</button>
+  </header>
+
+  <main id="stage">
+    <div id="view"><canvas id="cv"></canvas></div>
+    <canvas id="histo" width="320" height="120"></canvas>
+    <svg id="overlay"></svg>
+    <div id="badge">Ảnh gốc</div>
+    <div id="empty">
+      <div class="logo" id="logo"></div>
+      <h1>Phòng Tối</h1>
+      <p>Chỉnh ảnh kiểu Camera Raw trên điện thoại:<br>ánh sáng, màu sắc, đường cong, chi tiết, mặt nạ…</p>
+      <button id="btnPick" class="pri big">Chọn ảnh</button>
+      <p class="hint" id="webHint">hoặc kéo thả ảnh vào đây</p>
+    </div>
+  </main>
+
+  <section id="panel"></section>
+  <nav id="tabs"></nav>
+</div>
+
+<div id="menu" hidden></div>
+<div id="modal" hidden></div>
+<div id="toast" hidden></div>
+<input type="file" id="file" accept="image/*" hidden>
+
+<script src="engine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
