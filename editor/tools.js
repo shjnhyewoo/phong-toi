@@ -499,7 +499,8 @@ function settingsDialog() {
     box.appendChild(h('h3', '', 'Cài đặt'));
     if (AND && AND.phienBan) { try { box.appendChild(h('p', 'note', 'Camera Raw Mobile · phiên bản ' + JSON.parse(AND.phienBan()).name)); } catch (e) { } }
     const row = (title, desc, fn, cls) => { const b = h('button', 'srow2' + (cls ? ' ' + cls : ''), '<b></b><span></span>'); $('b', b).textContent = title; $('span', b).textContent = desc; b.onclick = () => { close(); fn(); }; box.appendChild(b); };
-    row('Cập nhật tài nguyên', 'Kiểm tra bản ứng dụng mới và cập nhật các mô hình AI đã tải về máy', () => updateResources(), 'pri2');
+    row('Cập nhật ứng dụng', 'Kiểm tra và cài bản Camera Raw Mobile mới nhất', () => updateDialog(), 'pri2');
+    row('Cập nhật mô hình AI', 'Tải lại các mô hình AI đã có trên máy, rồi kiểm tra bản ứng dụng mới', () => updateResources());
     row('Mô hình AI', 'Xem, tải thêm hoặc xoá các mô hình tách chủ thể / xoá vật thể / khử nhiễu', () => modelManager());
     row('Xoá chỉnh sửa đã lưu', 'Xoá danh sách "Ảnh gần đây" và chỉnh sửa lưu theo từng ảnh (ảnh gốc trong máy không bị ảnh hưởng)', async () => {
       if (!(await askConfirm('Xoá tất cả chỉnh sửa đã lưu?', 'Việc này không thể hoàn tác.', 'Xoá'))) return;
@@ -538,3 +539,10 @@ async function updateResources() {
 }
 $('#btnSet').innerHTML = svgI('gear');
 $('#btnSet').onclick = settingsDialog;
+(function () {
+  const b = $('#btnUpd'); if (!b) return;
+  const v = appVersion();
+  if (!AND) { b.hidden = true; return; }
+  if (v) $('#updTxt').textContent = 'Cập nhật ứng dụng · v' + v;
+  b.onclick = () => updateDialog();
+})();

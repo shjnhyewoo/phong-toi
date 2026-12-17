@@ -1273,35 +1273,60 @@ function about() {
 }
 
 /* ------------------------------ cap nhat ung dung ------------------------------ */
-let updUrl = '';
+let updUrl = '', updView = null, updTimer = 0;
+const appVersion = () => { try { return AND && AND.phienBan ? JSON.parse(AND.phienBan()).name : ''; } catch (e) { return ''; } };
+/* Hop thoai "Cap nhat ung dung": hien ro tung buoc (dang kiem tra / moi nhat / co ban moi / dang tai / loi) */
+function updateDialog(first) {
+  if (!AND || !AND.kiemTraCapNhat) { toast('Bản chạy trên trình duyệt luôn là mới nhất'); return; }
+  const m = $('#modal'); m.hidden = false; m.innerHTML = '';
+  const box = h('div', 'box'); box.id = 'updBox'; m.appendChild(box);
+  m.onclick = (e) => { if (e.target === m) { m.hidden = true; m.innerHTML = ''; m.onclick = null; updView = null; clearTimeout(updTimer); } };
+  const closeIt = () => { m.hidden = true; m.innerHTML = ''; m.onclick = null; updView = null; clearTimeout(updTimer); };
+  const ver = appVersion();
+  const draw = (title, body, spin, btns, pct) => {
+    box.innerHTML = '';
+    box.appendChild(h('h3', '', (spin ? '<span class="spin"></span>' : '') + title));
+    if (ver) box.appendChild(h('p', 'note', 'Phiên bản đang dùng: ' + ver));
+    if (body) { const p = h('p', 'note'); p.style.whiteSpace = 'pre-line'; p.textContent = body; box.appendChild(p); }
+    if (pct != null) { const bar = h('div', 'pbar', '<i></i>'); bar.firstChild.style.width = Math.max(0, Math.min(100, pct)) + '%'; box.appendChild(bar); }
+    const acts = h('div', 'acts');
+    btns.forEach(([t, fn, acc]) => { const b = h('button', 'btn' + (acc ? ' acc' : ''), t); b.onclick = fn; acts.appendChild(b); });
+    box.appendChild(acts);
+  };
+  const check = () => {
+    draw('Đang kiểm tra bản mới…', 'Cần có mạng. Việc này chỉ mất vài giây.', true, [['Đóng', closeIt]]);
+    clearTimeout(updTimer);
+    updTimer = setTimeout(() => { if (updView) draw('Không nhận được phản hồi', 'Máy chủ không trả lời. Hãy kiểm tra Wi-Fi / 4G rồi thử lại.', false, [['Đóng', closeIt], ['Thử lại', check, true]]); }, 30000);
+    AND.kiemTraCapNhat(false);
+  };
+  updView = (o) => {
+    if (o.state === 'info') {
+      clearTimeout(updTimer);
+      if (!o.ok) { draw('Không kiểm tra được', (o.error || 'Không có mạng') + '\nHãy kiểm tra Wi-Fi / 4G rồi thử lại.', false, [['Đóng', closeIt], ['Thử lại', check, true]]); return; }
+      if (!o.coMoi) { draw('Bạn đang dùng bản mới nhất ✓', 'Phiên bản ' + (o.versionName || ver) + ' là bản mới nhất hiện có.', false, [['Kiểm tra lại', check], ['Đóng', closeIt, true]]); return; }
+      updUrl = o.url;
+      draw('Có bản mới ' + o.versionName, (o.notes ? o.notes + '\n\n' : '') + 'Chỉnh sửa của bạn được lưu tự động nên không bị mất khi cài. Tải khoảng 4 MB.', false, [['Để sau', closeIt], ['Tải và cài', () => { draw('Đang tải bản mới…', '', true, [], 0); AND.taiVaCai(updUrl); }, true]]);
+    } else if (o.state === 'progress') {
+      draw('Đang tải bản mới… ' + o.pct + '%', '', true, [], o.pct);
+    } else if (o.state === 'permission') {
+      draw('Cần cho phép cài ứng dụng', 'Android vừa mở màn hình cài đặt: hãy bật "Cho phép từ nguồn này" cho Camera Raw Mobile, rồi quay lại app và bấm "Tải và cài" lần nữa.', false, [['Đóng', closeIt], ['Thử lại', () => { draw('Đang tải bản mới…', '', true, [], 0); AND.taiVaCai(updUrl); }, true]]);
+    } else if (o.state === 'installing') {
+      draw('Sắp xong', 'Android sẽ hỏi xác nhận cài đặt: bấm "Cập nhật" / "Cài đặt". App sẽ tự mở lại sau khi cài.', false, [['Đóng', closeIt]]);
+    } else if (o.state === 'error') {
+      draw('Cập nhật lỗi', o.error || 'Không rõ nguyên nhân', false, [['Đóng', closeIt], ['Thử lại', check, true]]);
+    }
+  };
+  if (first && first.coMoi) updView(first); else check();
+}
 function checkUpdate(silent) {
   if (!AND || !AND.kiemTraCapNhat) { if (!silent) toast('Bản chạy trên trình duyệt luôn là mới nhất'); return; }
-  if (!silent) toast('Đang kiểm tra bản mới…');
-  AND.kiemTraCapNhat(!!silent);
+  if (silent) AND.kiemTraCapNhat(true); else updateDialog();
 }
 window.onCapNhat = (o) => {
   if (!o) return;
-  if (o.state === 'info') {
-    if (!o.ok) { if (!o.silent) toast('Không kiểm tra được: ' + (o.error || 'không có mạng')); return; }
-    if (!o.coMoi) { if (!o.silent) toast('Bạn đang dùng bản mới nhất'); return; }
-    updUrl = o.url;
-    modal((box, close) => {
-      box.appendChild(h('h3', '', 'Có bản mới ' + o.versionName));
-      if (o.notes) box.appendChild(h('p', 'note', o.notes));
-      box.appendChild(h('p', 'note', 'Ảnh đang chỉnh dở sẽ mất khi cài bản mới (hãy lưu ảnh trước). Các cài sẵn của bạn được giữ nguyên.'));
-      const acts = h('div', 'acts'), no = h('button', 'btn', 'Để sau'), ok = h('button', 'btn acc', 'Tải và cài');
-      no.onclick = () => close(false); ok.onclick = () => close(true);
-      acts.append(no, ok); box.appendChild(acts);
-    }).then((yes) => { if (yes) { toast('Đang tải bản mới…'); AND.taiVaCai(updUrl); } });
-  } else if (o.state === 'progress') {
-    toast('Đang tải bản mới… ' + o.pct + '%');
-  } else if (o.state === 'permission') {
-    toast('Hãy cho phép Camera Raw Mobile cài ứng dụng, rồi quay lại và bấm "Kiểm tra cập nhật" lần nữa');
-  } else if (o.state === 'installing') {
-    toast('Android sẽ hỏi xác nhận cài đặt…');
-  } else if (o.state === 'error') {
-    toast('Cập nhật lỗi: ' + (o.error || ''));
-  }
+  if (updView && $('#updBox')) { updView(o); return; }
+  // kiem tra am tham luc khoi dong: chi bao khi co ban moi
+  if (o.state === 'info' && o.silent && o.ok && o.coMoi && $('#modal').hidden) updateDialog(o);
 };
 if (AND) setTimeout(() => checkUpdate(true), 5000);
 

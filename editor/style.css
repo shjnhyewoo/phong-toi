@@ -193,3 +193,8 @@ body.noimg #vtools,body.noimg #probe{display:none}
 .srow2 span{display:block;font-size:12px;color:var(--dim);margin-top:2px;line-height:1.35}
 .srow2.pri2{background:var(--acc);color:#1a1204}
 .srow2.pri2 span{color:#4a3808}
+
+.updpill{display:flex;align-items:center;gap:10px;margin:26px auto 0;padding:11px 18px;border-radius:24px;background:#1d1d21;border:1px solid #5a4713;color:var(--acc);font-size:14px;font-weight:600}
+.updpill .ur{font-size:18px;line-height:1}
+.updpill:active{background:#2a210a}
+.updpill+.foot{text-align:center;margin-top:14px}
