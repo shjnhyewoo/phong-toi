@@ -166,6 +166,142 @@ const AI = (function () {
     return res;
   }
 
+  /* ---- xoa vat the OFFLINE (khong can mo hinh): tong hop hoa tiet theo mau (kieu Criminisi) ----
+     Chay hoan toan bang CPU/JS. Vung xoa lon duoc xu ly o do phan giai thap hon roi phong len. */
+  async function inpaintClassic(rgba, w, h, hole, prog, cancelled) {
+    let x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (hole[y * w + x]) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    if (x1 < 0) return new Uint8ClampedArray(rgba);
+    const WORK = 200, big = Math.max(x1 - x0 + 1, y1 - y0 + 1);
+    const sc = big > WORK ? WORK / big : 1;
+    const W = Math.max(16, Math.round(w * sc)), H = Math.max(16, Math.round(h * sc));
+    // anh lam viec (co the thu nho)
+    let src = rgba, hm = hole;
+    if (sc < 1) {
+      const a = document.createElement('canvas'); a.width = w; a.height = h;
+      a.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(rgba), w, h), 0, 0);
+      const b = document.createElement('canvas'); b.width = W; b.height = H;
+      const bg = b.getContext('2d', { willReadFrequently: true }); bg.imageSmoothingQuality = 'high'; bg.drawImage(a, 0, 0, W, H);
+      src = bg.getImageData(0, 0, W, H).data;
+      hm = new Uint8Array(W * H);
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        // o thu nho la "lo" neu bat ky diem nao trong khoi tuong ung la lo (mo rong 1px de chac chan)
+        const sx = Math.min(w - 1, Math.floor(x / sc)), sy = Math.min(h - 1, Math.floor(y / sc));
+        let v = 0; const r = Math.ceil(1 / sc);
+        for (let j = 0; j < r && !v; j++) for (let i = 0; i < r; i++) { const yy = Math.min(h - 1, sy + j), xx = Math.min(w - 1, sx + i); if (hole[yy * w + xx]) { v = 1; break; } }
+        hm[y * W + x] = v;
+      }
+    }
+    const R = 4, P = 2 * R + 1, N = W * H;
+    const px = new Float32Array(N * 3), kn = new Uint8Array(N), conf = new Float32Array(N), orig = new Uint8Array(N);
+    for (let i = 0; i < N; i++) { px[i * 3] = src[i * 4]; px[i * 3 + 1] = src[i * 4 + 1]; px[i * 3 + 2] = src[i * 4 + 2]; kn[i] = hm[i] ? 0 : 1; conf[i] = kn[i]; orig[i] = kn[i]; }
+    // lam day lo: dam bao khong co diem anh o ria
+    const gray = (i) => 0.299 * px[i * 3] + 0.587 * px[i * 3 + 1] + 0.114 * px[i * 3 + 2];
+    // danh sach mau nguon: khoi PxP hoan toan nam trong vung ANH THAT, gan vung lo
+    let hx0 = W, hy0 = H, hx1 = -1, hy1 = -1;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (!kn[y * W + x]) { if (x < hx0) hx0 = x; if (x > hx1) hx1 = x; if (y < hy0) hy0 = y; if (y > hy1) hy1 = y; }
+    const SW = Math.max(60, Math.round(Math.max(hx1 - hx0, hy1 - hy0) * 1.2) + 40);
+    const sx0 = Math.max(R, hx0 - SW), sx1 = Math.min(W - 1 - R, hx1 + SW), sy0 = Math.max(R, hy0 - SW), sy1 = Math.min(H - 1 - R, hy1 + SW);
+    const cand = [];
+    const okBlock = (cx, cy) => { for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) if (!orig[(cy + j) * W + cx + i]) return false; return true; };
+    const stride = 2;
+    for (let y = sy0; y <= sy1; y += stride) for (let x = sx0; x <= sx1; x += stride) if (okBlock(x, y)) cand.push(y * W + x);
+    if (!cand.length) throw new Error('Không đủ vùng ảnh xung quanh để tham chiếu. Hãy chọn vùng nhỏ hơn.');
+    let CAND = cand;
+    if (cand.length > 6000) { CAND = []; const stp = cand.length / 6000; for (let i = 0; i < 6000; i++) CAND.push(cand[Math.floor(i * stp)]); }
+    let remaining = 0; for (let i = 0; i < N; i++) if (!kn[i]) remaining++;
+    const total = remaining; let iter = 0;
+    const patchConf = (cx, cy) => { let s = 0, c = 0; for (let j = -R; j <= R; j++) { const yy = cy + j; if (yy < 0 || yy >= H) continue; for (let i = -R; i <= R; i++) { const xx = cx + i; if (xx < 0 || xx >= W) continue; s += conf[yy * W + xx]; c++; } } return s / (P * P); };
+    const kv = (x, y) => (x < 0 || y < 0 || x >= W || y >= H) ? 1 : kn[y * W + x];
+    while (remaining > 0) {
+      // tim diem tren duong bien co uu tien cao nhat
+      let best = -1, bp = -1;
+      for (let y = hy0; y <= hy1; y++) for (let x = hx0; x <= hx1; x++) {
+        const i = y * W + x; if (kn[i]) continue;
+        if (!(kv(x - 1, y) || kv(x + 1, y) || kv(x, y - 1) || kv(x, y + 1))) continue;
+        // phap tuyen tu mat na
+        let nx = kv(x + 1, y) - kv(x - 1, y), ny = kv(x, y + 1) - kv(x, y - 1);
+        const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
+        // do doc anh tai diem da biet lan can (isophote = vuong goc voi gradient)
+        let gx = 0, gy = 0, gm = -1;
+        for (let j = -1; j <= 1; j++) for (let k = -1; k <= 1; k++) {
+          const xx = x + k, yy = y + j; if (xx < 1 || yy < 1 || xx >= W - 1 || yy >= H - 1) continue;
+          const q = yy * W + xx; if (!kn[q] || !kn[q - 1] || !kn[q + 1] || !kn[q - W] || !kn[q + W]) continue;
+          const dx = (gray(q + 1) - gray(q - 1)) / 2, dy = (gray(q + W) - gray(q - W)) / 2, m = dx * dx + dy * dy;
+          if (m > gm) { gm = m; gx = dx; gy = dy; }
+        }
+        const D = gm < 0 ? 0.001 : Math.abs(-gy * nx + gx * ny) / 255 + 0.001;
+        const pr = patchConf(x, y) * (D + 0.05);
+        if (pr > bp) { bp = pr; best = i; }
+      }
+      if (best < 0) break;
+      const cx = best % W, cy = (best / W) | 0, pc = patchConf(cx, cy);
+      // tim mau nguon khop nhat (SSD tren cac diem da biet cua mau dich)
+      const tl = [];
+      for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) { const xx = cx + i, yy = cy + j; if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue; const q = yy * W + xx; if (kn[q]) tl.push(j * W + i, q); }
+      let bc = CAND[0], bs = 1e30;
+      for (let c = 0; c < CAND.length; c++) {
+        const base = CAND[c]; let s = 0;
+        for (let t = 0; t < tl.length; t += 2) {
+          const a = (base + tl[t]) * 3, b = tl[t + 1] * 3;
+          const d0 = px[a] - px[b], d1 = px[a + 1] - px[b + 1], d2 = px[a + 2] - px[b + 2];
+          s += d0 * d0 + d1 * d1 + d2 * d2;
+          if (s >= bs) break;
+        }
+        if (s < bs) { bs = s; bc = base; }
+      }
+      // chep cac diem chua biet
+      for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) {
+        const xx = cx + i, yy = cy + j; if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+        const q = yy * W + xx; if (kn[q]) continue;
+        const s2 = (bc + j * W + i) * 3;
+        px[q * 3] = px[s2]; px[q * 3 + 1] = px[s2 + 1]; px[q * 3 + 2] = px[s2 + 2];
+        kn[q] = 1; conf[q] = pc; remaining--;
+      }
+      if ((++iter & 15) === 0) { if (prog) prog({ msg: 'Đang tổng hợp lại vùng được chọn (offline)… ' + Math.round((1 - remaining / total) * 100) + '%', pct: (1 - remaining / total) * 100, cancel: true }); await yieldUI(); if (cancelled && cancelled()) throw new Error('cancel'); }
+    }
+    // ket qua o do phan giai lam viec -> do phan giai that
+    const res = new Uint8ClampedArray(rgba);
+    if (sc >= 1) {
+      for (let i = 0; i < N; i++) if (hole[i]) { res[i * 4] = px[i * 3]; res[i * 4 + 1] = px[i * 3 + 1]; res[i * 4 + 2] = px[i * 3 + 2]; res[i * 4 + 3] = 255; }
+    } else {
+      const sm = new Uint8ClampedArray(N * 4); for (let i = 0; i < N; i++) { sm[i * 4] = px[i * 3]; sm[i * 4 + 1] = px[i * 3 + 1]; sm[i * 4 + 2] = px[i * 3 + 2]; sm[i * 4 + 3] = 255; }
+      const a = document.createElement('canvas'); a.width = W; a.height = H; a.getContext('2d').putImageData(new ImageData(sm, W, H), 0, 0);
+      const b = document.createElement('canvas'); b.width = w; b.height = h;
+      const bg = b.getContext('2d', { willReadFrequently: true }); bg.imageSmoothingQuality = 'high'; bg.drawImage(a, 0, 0, w, h);
+      const up = bg.getImageData(0, 0, w, h).data;
+      for (let i = 0; i < w * h; i++) if (hole[i]) { res[i * 4] = up[i * 4]; res[i * 4 + 1] = up[i * 4 + 1]; res[i * 4 + 2] = up[i * 4 + 2]; res[i * 4 + 3] = 255; }
+    }
+    return res;
+  }
+
+  /* Them hat/nhieu vao vung vua ve cho khop do chi tiet cua anh xung quanh (tranh vung vá bi "min" hon anh).
+     orig: anh goc RGBA; res: ket qua (ham sua truc tiep res). */
+  function matchGrain(orig, res, w, h, hole) {
+    const lum = (d, i) => 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+    const hp = (d, x, y) => lum(d, y * w + x) - (lum(d, y * w + x - 1) + lum(d, y * w + x + 1) + lum(d, (y - 1) * w + x) + lum(d, (y + 1) * w + x)) / 4;
+    // do nhieu vung xung quanh: lay diem anh that trong vanh dai quanh lo
+    let rs = 0, rn = 0, fs = 0, fn = 0;
+    const near = new Uint8Array(w * h), RAD = 14;
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) if (hole[y * w + x]) {
+      for (let j = -RAD; j <= RAD; j += 2) { const yy = y + j; if (yy < 1 || yy >= h - 1) continue; for (let i = -RAD; i <= RAD; i += 2) { const xx = x + i; if (xx < 1 || xx >= w - 1) continue; near[yy * w + xx] = 1; } }
+    }
+    for (let y = 2; y < h - 2; y++) for (let x = 2; x < w - 2; x++) {
+      const q = y * w + x;
+      if (near[q] && !hole[q] && !hole[q - 1] && !hole[q + 1] && !hole[q - w] && !hole[q + w]) { const v = hp(orig, x, y); rs += v * v; rn++; }
+      else if (hole[q] && hole[q - 1] && hole[q + 1] && hole[q - w] && hole[q + w]) { const v = hp(res, x, y); fs += v * v; fn++; }
+    }
+    if (rn < 50 || fn < 20) return;
+    const rstd = Math.sqrt(rs / rn), fstd = Math.sqrt(fs / fn);
+    const add = Math.sqrt(Math.max(0, rstd * rstd - fstd * fstd)) * 0.95;
+    if (add < 0.4) return;
+    const gauss = () => { let s = 0; for (let k = 0; k < 4; k++) s += Math.random(); return (s - 2) * 1.732; };
+    for (let i = 0; i < w * h; i++) if (hole[i]) {
+      const n = gauss() * add * 1.35;   // hp cua nhieu trang ~ 0.74 do lech chuan nen nhan he so de bu
+      res[i * 4] = Math.max(0, Math.min(255, res[i * 4] + n)); res[i * 4 + 1] = Math.max(0, Math.min(255, res[i * 4 + 1] + n)); res[i * 4 + 2] = Math.max(0, Math.min(255, res[i * 4 + 2] + n));
+    }
+  }
+
   /* ---- khu nhieu (SCUNet) theo tung o 256x256 chong lan ---- */
   async function denoise(rgba, w, h, strength, prog, cancelled) {
     const s = await session('dn', prog);
@@ -212,5 +348,20 @@ const AI = (function () {
 
   /* uoc luong toc do 1 o (de bao truoc cho nguoi dung) */
   const threads = () => (typeof ort !== 'undefined' && ort.env && ort.env.wasm ? ort.env.wasm.numThreads : 1);
-  return { segment, inpaint, denoise, session, loadOrt, free, MODELS, fmtTime, threads, mUrl };
+  /* quan ly mo hinh (man hinh "Mo hinh AI"): trang thai / tai / xoa */
+  const has = (key) => { const m = MODELS[key]; if (!AND || !AND.moHinhCo) return true; return [m.file].concat(m.ext ? [m.ext] : []).every((f) => AND.moHinhCo(f)); };
+  const remove = async (key) => {
+    const m = MODELS[key]; await free(key);
+    [m.file].concat(m.ext ? [m.ext] : []).forEach((f) => { try { AND.xoaMoHinh && AND.xoaMoHinh(f); } catch (e) { } });
+  };
+  /* tai lai (ghi de) cac tep cua mot mo hinh - dung khi cap nhat tai nguyen; tep cu giu nguyen neu tai loi */
+  async function refresh(m, prog) {
+    if (!AND || !AND.taiMoHinh) return;
+    const key = Object.keys(MODELS).find((k) => MODELS[k] === m);
+    if (key) await free(key);
+    for (const f of [m.file].concat(m.ext ? [m.ext] : [])) {
+      await download(f, (d, t) => prog && prog({ msg: 'Đang cập nhật ' + m.label + '… ' + Math.round(d / 1048576) + '/' + Math.round(t / 1048576) + ' MB', pct: t ? d / t * 100 : -1 }));
+    }
+  }
+  return { has, remove, ensureFiles, refresh, segment, inpaint, inpaintClassic, matchGrain, denoise, session, loadOrt, free, MODELS, fmtTime, threads, mUrl };
 })();

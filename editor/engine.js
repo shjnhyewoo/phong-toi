@@ -15,8 +15,10 @@ function defaultParams() {
       sh: { h: 210, s: 0, l: 0 }, mid: { h: 40, s: 0, l: 0 }, hi: { h: 40, s: 0, l: 0 }, balance: 0
     },
     curve: { rgb: [[0, 0], [1, 1]], r: [[0, 0], [1, 1]], g: [[0, 0], [1, 1]], b: [[0, 0], [1, 1]] },
-    sharp: 0, sharpMask: 0, nrL: 0, nrC: 0,
-    vigAmt: 0, vigMid: 50, vigFeather: 50, grain: 0, grainSize: 25,
+    pcurve: { hl: 0, li: 0, da: 0, sh: 0, s1: 25, s2: 50, s3: 75 },
+    sharp: 0, sharpMask: 0, sharpRadius: 0, sharpDetail: 50, nrL: 0, nrC: 0, nrLD: 50, nrLCo: 0, nrCD: 50,
+    vigAmt: 0, vigMid: 50, vigFeather: 50, vigRound: 0, vigHl: 0, grain: 0, grainSize: 25, grainRough: 50,
+    lens: { dist: 0, vert: 0, horiz: 0, scale: 100, caRC: 0, caBY: 0, defringe: 0 },
     masks: [], heal: 0,
     geo: { rot: 0, flipX: false, flipY: false, angle: 0, crop: { cx: 0.5, cy: 0.5, w: 1, h: 1 }, aspect: 'free' }
   };
@@ -40,6 +42,15 @@ function mergeParams(p) {
 }
 
 /* ---- Duong cong: noi suy tron, don dieu (Fritsch-Carlson) -> bang tra 256 ---- */
+/* Duong cong thong so (Shadows/Darks/Lights/Highlights) -> y theo x */
+function paraY(pc, x) {
+  const s1 = pc.s1 / 100, s2 = pc.s2 / 100, s3 = pc.s3 / 100, c0 = s1 / 2, c1 = (s1 + s2) / 2, c2 = (s2 + s3) / 2, c3 = (s3 + 1) / 2;
+  const ss = (a, b, v) => { const t = Math.min(1, Math.max(0, (v - a) / Math.max(b - a, 1e-4))); return t * t * (3 - 2 * t); };
+  const a = ss(c0, c1, x), b = ss(c1, c2, x), c = ss(c2, c3, x);
+  const w0 = 1 - a, w1 = a * (1 - b), w2 = b * (1 - c), w3 = c;
+  const env = Math.pow(Math.max(0, 4 * x * (1 - x)), 0.6);
+  return x + 0.25 * env * (w0 * pc.sh + w1 * pc.da + w2 * pc.li + w3 * pc.hl) / 100;
+}
 function curveLUT(pts) {
   const p = pts.slice().sort((a, b) => a[0] - b[0]);
   const n = p.length;
@@ -166,13 +177,14 @@ void main(){
 const FS_MAIN = `#version 300 es
 precision highp float;
 in vec2 vUv; out vec4 fragColor;
-uniform sampler2D uSrc, uBlurS, uBlurL, uLut, uAiTex, uDn; uniform int uShowMask, uMaskOut;
+uniform sampler2D uSrc, uBlurS, uBlurL, uLut, uAiTex, uDn; uniform int uShowMask, uMaskOut, uClip;
 // hinh hoc
 uniform vec2 uFrame, uCropCenterPx, uCropPx; uniform float uAngle; uniform vec2 uFlip; uniform int uRot; uniform float uAspect;
 uniform float uShowOutside; uniform vec4 uView; uniform vec3 uBg; uniform float uLod;
 // anh
 uniform float uExp, uCon, uHl, uSh, uWh, uBk, uTex, uClar, uDehaze, uTemp, uTint, uVib, uSat;
-uniform float uSharp, uSharpMask, uNrL, uNrC;
+uniform float uSharp, uSharpMask, uNrL, uNrC, uSharpRad, uSharpDet, uNrLD, uNrLCo, uNrCD, uVigRound, uVigHl, uGrainRough;
+uniform int uLensOn; uniform float uDist, uVert, uHoriz, uLScale, uCaR, uCaB, uDefr;
 uniform float uVigAmt, uVigMid, uVigFeather, uGrain; uniform vec2 uGrainCells;
 uniform int uBW, uUseLut;
 uniform vec3 uHSL[8];
@@ -199,6 +211,15 @@ void main(){
   float ca=cos(uAngle), sa=sin(uAngle);
   d = vec2(ca*d.x + sa*d.y, -sa*d.x + ca*d.y);
   vec2 b = (0.5*uFrame + d)/uFrame;
+  if(uLensOn==1){
+    vec2 p = (b-0.5)/uLScale;
+    p.x /= (1.0 + uVert*p.y); p.y /= (1.0 + uHoriz*p.x);
+    float ar = uFrame.x/uFrame.y;
+    vec2 qq = vec2(p.x*ar, p.y);
+    float r2 = dot(qq,qq)/(0.25*(ar*ar+1.0));
+    qq *= 1.0 + uDist*r2;
+    b = vec2(qq.x/ar, qq.y) + 0.5;
+  }
   if(uFlip.x>0.5) b.x = 1.0-b.x;
   if(uFlip.y>0.5) b.y = 1.0-b.y;
   vec2 sc = b;
@@ -209,6 +230,23 @@ void main(){
   sc = clamp(sc, vec2(0.0), vec2(1.0));
 
   vec3 c0 = texture(uSrc, sc, uLod).rgb;
+  if(uLensOn==1){
+    if(uCaR!=0.0 || uCaB!=0.0){
+      c0.r = texture(uSrc, clamp(0.5+(sc-0.5)*(1.0+uCaR),vec2(0.0),vec2(1.0)), uLod).r;
+      c0.b = texture(uSrc, clamp(0.5+(sc-0.5)*(1.0+uCaB),vec2(0.0),vec2(1.0)), uLod).b;
+    }
+    if(uDefr>0.0){
+      vec3 bd = texture(uBlurS, sc).rgb;
+      float e = smoothstep(0.03,0.16,abs(luma(c0)-luma(bd)));
+      float mx = max(c0.r,max(c0.g,c0.b)), mn = min(c0.r,min(c0.g,c0.b));
+      float sat = (mx-mn)/max(mx,0.001);
+      vec3 hv = rgb2hsv(c0);
+      float pur = smoothstep(0.70,0.76,hv.x)*(1.0-smoothstep(0.86,0.92,hv.x));
+      float grn = smoothstep(0.20,0.26,hv.x)*(1.0-smoothstep(0.36,0.42,hv.x));
+      float w = max(pur,grn*0.8)*smoothstep(0.2,0.45,sat)*e*uDefr;
+      c0 = mix(c0, vec3(luma(c0)), clamp(w,0.0,1.0));
+    }
+  }
   vec3 bS = texture(uBlurS, sc).rgb;
   vec3 bL = texture(uBlurL, sc).rgb;
   float L0 = luma(c0), Lb = luma(bS), LbL = luma(bL);
@@ -248,8 +286,14 @@ void main(){
   if(nrl>0.0 || nrc>0.0){
     vec3 dnc = texture(uDn, sc).rgb;
     float Lo = luma(c0), Ld = luma(dnc);
-    float Ln = mix(Lo, Ld, nrl);
-    vec3 ch = mix(c0-vec3(Lo), dnc-vec3(Ld), nrc);
+    float Ln = mix(Lo, Ld, nrl), rs = Lo-Ld;
+    float ew = smoothstep(0.02,0.08,abs(rs));
+    if(uNrLD>0.0) Ln += rs*nrl*uNrLD*0.8*ew; else Ln = mix(Ln, Ld, -uNrLD*0.6*nrl);
+    Ln += (Ld-LbL)*uNrLCo*0.5*nrl;
+    vec3 chO = c0-vec3(Lo), chD = dnc-vec3(Ld);
+    vec3 ch = mix(chO, chD, nrc);
+    float ec = smoothstep(0.03,0.12,length(chO-chD));
+    if(uNrCD>0.0) ch = mix(ch, chO, nrc*uNrCD*0.8*ec); else ch = mix(ch, chD, -uNrCD*0.6*nrc);
     c = vec3(Ln) + ch;
   }
 
@@ -360,21 +404,31 @@ void main(){
   float shp = clamp(uSharp+dSharp,0.0,1.5);
   if(shp>0.0){
     float edge=smoothstep(uSharpMask*0.06,uSharpMask*0.06+0.04,abs(L0-Lb));
-    g += (c0-bS)*shp*1.6*mix(1.0,edge,step(0.001,uSharpMask));
+    vec3 hf = c0-mix(bS,bL,uSharpRad);
+    float dm = mix(0.02,1.0,uSharpDet);
+    hf = clamp(hf,vec3(-dm),vec3(dm));
+    g += hf*shp*1.6*mix(1.0,edge,step(0.001,uSharpMask));
   }
 
   // ---- vignette ----
   if(uVigAmt!=0.0){
     vec2 q=(ouv-0.5)*2.0; float r=length(q)/1.41421356;
+    { float asp=max(uAspect,0.01); vec2 qc = vec2(q.x*asp, q.y); float rc = length(qc)/sqrt(asp*asp+1.0); r = mix(r, rc, clamp(uVigRound,0.0,1.0)); }
     float st=uVigMid*0.95, en=st+uVigFeather*0.9+0.05;
     float v=smoothstep(st,en,r);
+    float hiP = 1.0 - uVigHl*smoothstep(0.45,0.95,luma(clamp(g,0.0,1.0)));
+    v *= hiP;
     if(uVigAmt<0.0) g*=1.0+uVigAmt*v; else g=mix(g,vec3(1.0),uVigAmt*v*0.85);
   }
 
   // ---- hat nhieu (grain) ----
   if(uGrain>0.0){
     vec2 gp=floor(ouv*uGrainCells);
-    float n=hash12(gp)+hash12(gp+17.31)-1.0;
+    float nS=0.0;
+    for(int k=0;k<4;k++){ vec2 o2=vec2(float(k&1),float(k>>1)); nS+=hash12(gp+o2)+hash12(gp+o2+17.31)-1.0; }
+    nS*=0.5;
+    float nC=hash12(gp)+hash12(gp+17.31)-1.0;
+    float n=mix(nS,nC,uGrainRough);
     float Lq=luma(clamp(g,0.0,1.0));
     g += n*uGrain*0.28*(1.0-pow(abs(2.0*Lq-1.0),3.0)*0.7);
   }
@@ -383,7 +437,12 @@ void main(){
   // dither nhe de tranh bac thang mau
   g += (hash12(gl_FragCoord.xy)-0.5)/255.0;
   if(uMaskOut>=0){ fragColor = vec4(vec3(outM),1.0); return; }
-  fragColor = outView ? vec4(uBg,1.0) : (outside ? vec4(vec3(0.055)*uShowOutside, 1.0) : vec4(clamp(g,0.0,1.0),1.0));
+  vec3 gOut = clamp(g,0.0,1.0);
+  if(uClip==1){
+    if(max(gOut.r,max(gOut.g,gOut.b))>=0.990) gOut = vec3(1.0,0.12,0.12);
+    else if(min(gOut.r,min(gOut.g,gOut.b))<=0.006) gOut = vec3(0.12,0.35,1.0);
+  }
+  fragColor = outView ? vec4(uBg,1.0) : (outside ? vec4(vec3(0.055)*uShowOutside, 1.0) : vec4(gOut,1.0));
 }`;
 
 class Engine {
@@ -597,13 +656,24 @@ class Engine {
   _lut(p) {
     const gl = this.gl;
     const c = p.curve;
-    const key = JSON.stringify(c);
+    const pc = p.pcurve || { hl: 0, li: 0, da: 0, sh: 0, s1: 25, s2: 50, s3: 75 };
+    const key = JSON.stringify([c, pc]);
     if (key === this.lutKey) return this.lutUse;
     this.lutKey = key;
-    const idn = curveIsIdentity(c.rgb) && curveIsIdentity(c.r) && curveIsIdentity(c.g) && curveIsIdentity(c.b);
+    const pcId = !(pc.hl || pc.li || pc.da || pc.sh);
+    const idn = pcId && curveIsIdentity(c.rgb) && curveIsIdentity(c.r) && curveIsIdentity(c.g) && curveIsIdentity(c.b);
     this.lutUse = idn ? 0 : 1;
     if (!idn) {
-      const m = curveLUT(c.rgb), r = curveLUT(c.r), g = curveLUT(c.g), b = curveLUT(c.b);
+      const m0 = curveLUT(c.rgb), r = curveLUT(c.r), g = curveLUT(c.g), b = curveLUT(c.b);
+      const m = m0.slice();
+      if (!pcId) {
+        let prev = 0;
+        for (let i = 0; i < 256; i++) {
+          const x = paraY(pc, i / 255), v = Math.max(0, Math.min(1, x)) * 255, lo = Math.floor(v), hi2 = Math.min(255, lo + 1);
+          let y = m0[lo] + (m0[hi2] - m0[lo]) * (v - lo);
+          y = Math.max(prev, y); prev = y; m[i] = y;
+        }
+      }
       const data = new Uint8Array(256 * 4);
       const at = (arr, v) => arr[Math.max(0, Math.min(255, Math.round(v * 255)))];
       for (let i = 0; i < 256; i++) {
@@ -650,7 +720,7 @@ class Engine {
     this._pass(P, target, W, H, (u) => {
       const bt = (unit, tex, name) => { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, tex); gl.uniform1i(u[name], unit); };
       bt(0, this.tex.src, 'uSrc'); bt(1, this.tex.blurS, 'uBlurS'); bt(2, this.tex.blurL, 'uBlurL'); bt(3, this.lutTex, 'uLut'); bt(4, this.aiTex, 'uAiTex'); bt(5, this.tex.dn || this.tex.src, 'uDn');
-      gl.uniform1i(u.uShowMask, opts.showMask == null ? -1 : opts.showMask); gl.uniform1i(u.uMaskOut, opts.maskOut == null ? -1 : opts.maskOut);
+      gl.uniform1i(u.uClip, opts.clip ? 1 : 0); gl.uniform1i(u.uShowMask, opts.showMask == null ? -1 : opts.showMask); gl.uniform1i(u.uMaskOut, opts.maskOut == null ? -1 : opts.maskOut);
       gl.uniform1i(u.uUseLut, use);
       gl.uniform2f(u.uFrame, fw, fh);
       gl.uniform2f(u.uCropCenterPx, geo.crop.cx * fw, geo.crop.cy * fh);
@@ -670,6 +740,13 @@ class Engine {
       f('uSharp', p.sharp / 100); f('uSharpMask', p.sharpMask / 100); f('uNrL', p.nrL / 100); f('uNrC', p.nrC / 100);
       f('uVigAmt', p.vigAmt / 100); f('uVigMid', p.vigMid / 100); f('uVigFeather', p.vigFeather / 100);
       f('uGrain', p.grain / 100);
+      f('uSharpRad', p.sharpRadius / 100); f('uSharpDet', p.sharpDetail / 100);
+      f('uNrLD', (p.nrLD - 50) / 50); f('uNrLCo', p.nrLCo / 100); f('uNrCD', (p.nrCD - 50) / 50);
+      f('uVigRound', p.vigRound / 100); f('uVigHl', p.vigHl / 100); f('uGrainRough', p.grainRough / 100);
+      { const L = p.lens || {}; const on = !!(L.dist || L.vert || L.horiz || (L.scale && L.scale !== 100) || L.caRC || L.caBY || L.defringe);
+        gl.uniform1i(u.uLensOn, on ? 1 : 0);
+        f('uDist', -(L.dist || 0) / 100 * 0.5); f('uVert', (L.vert || 0) / 100 * 0.5); f('uHoriz', (L.horiz || 0) / 100 * 0.5);
+        f('uLScale', (L.scale || 100) / 100); f('uCaR', (L.caRC || 0) / 100 * 0.01); f('uCaB', (L.caBY || 0) / 100 * 0.01); f('uDefr', (L.defringe || 0) / 100); }
       const outLong = Math.max(ow, oh);
       const cell = (1 + p.grainSize / 100 * 3.5) * (outLong / 1500);
       gl.uniform2f(u.uGrainCells, ow / Math.max(cell, 0.5), oh / Math.max(cell, 0.5));
@@ -698,6 +775,35 @@ class Engine {
       });
       gl.uniform4fv(u.uMaskP, MP); gl.uniform4fv(u.uMaskQ, MQ); gl.uniform4fv(u.uMaskA, MA); gl.uniform4fv(u.uMaskB, MB); gl.uniform4fv(u.uMaskC, MC); gl.uniform4fv(u.uMaskD, MD); gl.uniform3fv(u.uMaskHSL, MH);
     }, !toFbo);
+  }
+
+  /* doc mau (RGB 0-255) tai diem (x,y) tren canvas dang hien thi, trung binh 3x3 */
+  readPixel(x, y) {
+    const gl = this.gl, W = this.canvas.width, H = this.canvas.height;
+    x = Math.max(1, Math.min(W - 2, Math.round(x))); y = Math.max(1, Math.min(H - 2, Math.round(y)));
+    const px = new Uint8Array(36);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.readPixels(x - 1, H - 1 - y - 1, 3, 3, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    let r = 0, g = 0, b = 0; for (let i = 0; i < 9; i++) { r += px[i * 4]; g += px[i * 4 + 1]; b += px[i * 4 + 2]; }
+    return [r / 9, g / 9, b / 9];
+  }
+
+  /* Ve anh da chinh ra canvas 2D nho (anh thu nho, xem truoc) */
+  readImage(p, maxSide, geo) {
+    const gl = this.gl, g = geo || p.geo;
+    const [ow, oh] = this.outputSize(g), k = Math.min(1, maxSide / Math.max(ow, oh));
+    const W = Math.max(8, Math.round(ow * k)), H = Math.max(8, Math.round(oh * k));
+    this.render(p, { width: W, height: H, toFbo: true, geo: g });
+    const px = new Uint8Array(W * H * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.histTex, 0);
+    gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const id = new ImageData(W, H);
+    for (let y = 0; y < H; y++) id.data.set(px.subarray((H - 1 - y) * W * 4, (H - y) * W * 4), y * W * 4);
+    c.getContext('2d').putImageData(id, 0, 0);
+    return c;
   }
 
   /* Histogram 3 kenh tu mot ban ve nho */

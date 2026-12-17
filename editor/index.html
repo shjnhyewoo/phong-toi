@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<meta name="theme-color" content="#101012">
-<title>Phòng Tối – Chỉnh ảnh</title>
+<meta name="theme-color" content="#0b0b0c">
+<title>Camera Raw Mobile</title>
+<link rel="icon" href="logo.png">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -25,15 +26,38 @@
     <canvas id="histo" width="320" height="120"></canvas>
     <svg id="overlay"></svg>
     <div id="badge">Ảnh gốc</div>
+    <div id="probe" hidden></div>
+    <div id="vtools">
+      <button id="vt100" aria-label="Xem 100%">1:1</button>
+      <button id="vtClip" aria-label="Cảnh báo cháy sáng / mất tối">⚠</button>
+      <button id="vtRgb" aria-label="Đọc giá trị RGB">⌖</button>
+    </div>
     <div id="empty">
-      <div class="logo" id="logo"></div>
-      <h1>Phòng Tối</h1>
-      <p>Chỉnh ảnh kiểu Camera Raw trên điện thoại:<br>ánh sáng, màu sắc, đường cong, chi tiết, mặt nạ…</p>
-      <button id="btnPick" class="pri big">Chọn ảnh</button>
-      <p class="hint" id="webHint">hoặc kéo thả ảnh vào đây</p>
+      <div class="home">
+        <button id="btnSet" class="ib setgear" aria-label="Cài đặt"></button>
+        <div class="hero">
+          <div class="logo" id="logo"></div>
+          <h1>Camera Raw <b>Mobile</b></h1>
+          <p>Chỉnh ảnh chuyên nghiệp ngay trên điện thoại</p>
+        </div>
+        <div class="cta">
+          <button id="btnPick" class="pri big">Chọn ảnh</button>
+        </div>
+        <p class="hint" id="webHint">hoặc kéo thả ảnh vào đây</p>
+        <section id="recentSec" hidden>
+          <h2>Ảnh gần đây <small>chỉnh sửa được lưu tự động</small></h2>
+          <div id="recent" class="recent"></div>
+        </section>
+        <section>
+          <h2>Bạn có thể làm gì</h2>
+          <div class="tiles" id="tiles"></div>
+        </section>
+        <p class="foot">Ảnh được xử lý hoàn toàn trên máy, không gửi đi đâu.</p>
+      </div>
     </div>
   </main>
 
+  <div id="film" hidden></div>
   <section id="panel"></section>
   <nav id="tabs"></nav>
 </div>
@@ -47,5 +71,6 @@
 <script src="app.js"></script>
 <script src="ai.js"></script>
 <script src="tools.js"></script>
+<script src="project.js"></script>
 </body>
 </html>

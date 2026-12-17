@@ -3,9 +3,11 @@
 
 const DEF = defaultParams();
 const AND = window.PhongToi || null;          // cau noi Android (neu chay trong app)
-const EXPORT_CAP = 4608;                       // canh dai toi da khi xuat (tranh het bo nho GPU tren may yeu)
+const EXPORT_CAP = 5120;                       // canh dai toi da khi xuat (tranh het bo nho GPU tren may yeu)
 
 const ICON = {
+  lens: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.2"/><path d="M12 4v3M12 17v3M4 12h3M17 12h3"/>',
+  gear: '<circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/><circle cx="12" cy="12" r="7"/>',
   open: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M4 18l5-5 4 4 3-3 4 4"/>',
   undo: '<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-15-6.7L3 13"/>',
   redo: '<path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 15-6.7L21 13"/>',
@@ -21,6 +23,7 @@ const ICON = {
   fx: '<path d="M11 3l1.8 5.2L18 10l-5.2 1.8L11 17l-1.8-5.2L4 10l5.2-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>',
   mask: '<circle cx="12" cy="12" r="8" stroke-dasharray="3 3"/><circle cx="12" cy="12" r="2"/>',
   heal: '<path d="M4 20l9-9"/><path d="M13 5l6 6-5 5-6-6z"/><path d="M17 3v3M15.5 4.5h3"/><path d="M5 9v2M4 10h2"/>',
+  snap: '<rect x="3" y="6" width="18" height="13" rx="2"/><circle cx="12" cy="12.5" r="3.2"/><path d="M8 6l1.5-2h5L16 6"/>',
   preset: '<path d="M4 6h8M18 6h2M4 12h2M12 12h8M4 18h10M20 18h0"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>'
 };
 const svgI = (n) => '<svg viewBox="0 0 24 24">' + ICON[n] + '</svg>';
@@ -31,11 +34,13 @@ const TABS = [
   { id: 'grade', name: 'Phối màu', icon: 'grade' },
   { id: 'curve', name: 'Đường cong', icon: 'curve' },
   { id: 'detail', name: 'Chi tiết', icon: 'detail' },
+  { id: 'lens', name: 'Ống kính', icon: 'lens' },
   { id: 'fx', name: 'Hiệu ứng', icon: 'fx' },
   { id: 'mask', name: 'Mặt nạ', icon: 'mask' },
   { id: 'heal', name: 'Xoá vật thể', icon: 'heal' },
   { id: 'crop', name: 'Cắt xoay', icon: 'crop' },
-  { id: 'preset', name: 'Cài sẵn', icon: 'preset' }
+  { id: 'preset', name: 'Cài sẵn', icon: 'preset' },
+  { id: 'snap', name: 'Bản chụp', icon: 'snap' }
 ];
 
 const $ = (s, r) => (r || document).querySelector(s);
@@ -57,9 +62,10 @@ try { userPresets = JSON.parse(localStorage.getItem('phongtoi_presets') || '[]')
 const stage = $('#stage'), view = $('#view'), cv = $('#cv'), panel = $('#panel'), overlay = $('#overlay');
 
 /* ------------------------------ tien ich ------------------------------ */
-function getP(path) { return path.split('.').reduce((o, k) => o[k], params); }
-function setP(path, v) { const ks = path.split('.'); let o = params; for (let i = 0; i < ks.length - 1; i++) o = o[ks[i]]; o[ks[ks.length - 1]] = v; }
-function getD(path) { try { return path.split('.').reduce((o, k) => o[k], DEF); } catch (e) { return 0; } }
+const rootOf = (path) => (path[0] === '@' ? [UI, path.slice(1)] : [params, path]);
+function getP(path) { const [r, p] = rootOf(path); return p.split('.').reduce((o, k) => o[k], r); }
+function setP(path, v) { const [r, p] = rootOf(path); const ks = p.split('.'); let o = r; for (let i = 0; i < ks.length - 1; i++) o = o[ks[i]]; o[ks[ks.length - 1]] = v; }
+function getD(path) { if (path[0] === '@') return 0; try { return path.split('.').reduce((o, k) => o[k], DEF); } catch (e) { return 0; } }
 
 let toastTimer = 0;
 function toast(msg, actionText, action) {
@@ -110,11 +116,12 @@ function commit() {
   hist = hist.slice(0, hi + 1); hist.push(s);
   if (hist.length > 100) hist.shift();
   hi = hist.length - 1; updUndo();
+  if (typeof markDirty === 'function') markDirty();
 }
 function updUndo() { $('#btnUndo').disabled = hi <= 0; $('#btnRedo').disabled = hi >= hist.length - 1; }
 function restore() {
   params = mergeParams(JSON.parse(hist[hi]));
-  syncHeal();
+  syncHeal(); if (typeof syncBrush === 'function') syncBrush();
   updUndo(); renderPanel(); requestRender();
 }
 function undo() { if (hi > 0) { hi--; restore(); } }
@@ -145,11 +152,13 @@ function doRender() {
   syncAi(eng);
   eng.render(renderParams(), {
     geo: renderGeo(), showOutside: tab === 'crop', width: W, height: H,
+    clip: vt.clip,
     showMask: (tab === 'mask' && maskVis && !showBefore && sub.mask >= 0 && sub.mask < params.masks.length) ? sub.mask : null,
     view: [-R.x / R.w, -R.y / R.h, sr.width / R.w, sr.height / R.h], bg: [8 / 255, 8 / 255, 10 / 255]
   });
   drawOverlay();
   scheduleHisto();
+  updateProbe();
 }
 /* do phan giai nguon (texture) theo kich thuoc dang hien thi: phong to thi nap ban lon hon */
 let resTimer = 0;
@@ -226,7 +235,7 @@ new ResizeObserver(() => { layout(); }).observe(stage);
   const ptrs = new Map(); let g = null, lastTap = 0, lastTapPos = null;
   const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   stage.addEventListener('pointerdown', (e) => {
-    if (!master || tab === 'crop' || e.target.closest('.hit')) return;
+    if (!master || tab === 'crop' || e.target.closest('.hit') || e.target.closest('#vtools')) return;
     stage.setPointerCapture(e.pointerId);
     ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
     start();
@@ -234,20 +243,24 @@ new ResizeObserver(() => { layout(); }).observe(stage);
   function start() {
     const p = [...ptrs.values()];
     if (p.length === 1 && tab === 'heal') { g = { type: 'paint' }; healBegin({ clientX: p[0].x, clientY: p[0].y }); }
+    else if (p.length === 1 && vt.rgb && !vt.wb) { g = { type: 'probe', moved: true }; probeAt(p[0].x, p[0].y); }
+    else if (p.length === 1 && brushActive()) { g = { type: 'bpaint' }; brushBegin({ clientX: p[0].x, clientY: p[0].y }); }
     else if (p.length === 1) g = { type: 'pan', x0: p[0].x, y0: p[0].y, px: zoom.x, py: zoom.y, t: performance.now(), moved: false };
-    else if (p.length >= 2) { healCancel(); g = { type: 'pinch', d0: dist(p[0], p[1]), s0: zoom.s, mid: { x: (p[0].x + p[1].x) / 2, y: (p[0].y + p[1].y) / 2 }, px: zoom.x, py: zoom.y, moved: true }; }
+    else if (p.length >= 2) { healCancel(); brushEnd(); g = { type: 'pinch', d0: dist(p[0], p[1]), s0: zoom.s, mid: { x: (p[0].x + p[1].x) / 2, y: (p[0].y + p[1].y) / 2 }, px: zoom.x, py: zoom.y, moved: true }; }
   }
   stage.addEventListener('pointermove', (e) => {
     if (!ptrs.has(e.pointerId) || !g) return;
     ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const p = [...ptrs.values()], sr = stage.getBoundingClientRect();
     if (g.type === 'paint' && p.length === 1) healMove({ clientX: p[0].x, clientY: p[0].y });
+    else if (g.type === 'probe' && p.length === 1) probeAt(p[0].x, p[0].y);
+    else if (g.type === 'bpaint' && p.length === 1) brushMove({ clientX: p[0].x, clientY: p[0].y });
     else if (g.type === 'pan' && p.length === 1) {
       const dx = p[0].x - g.x0, dy = p[0].y - g.y0;
       if (Math.hypot(dx, dy) > 6) g.moved = true;
       if (zoom.s > 1) { zoom.x = g.px + dx; zoom.y = g.py + dy; applyView(); }
     } else if (g.type === 'pinch' && p.length >= 2) {
-      const d = dist(p[0], p[1]), ns = clamp(g.s0 * d / Math.max(g.d0, 1), 1, 8);
+      const d = dist(p[0], p[1]), ns = clamp(g.s0 * d / Math.max(g.d0, 1), 1, 14);
       const mid = { x: (p[0].x + p[1].x) / 2, y: (p[0].y + p[1].y) / 2 };
       const cx = sr.left + sr.width / 2, cy = sr.top + sr.height / 2;
       // giu diem giua co dinh tren anh
@@ -261,10 +274,12 @@ new ResizeObserver(() => { layout(); }).observe(stage);
     if (!ptrs.has(e.pointerId)) return;
     const wasPan = g && g.type === 'pan' && ptrs.size === 1;
     if (g && g.type === 'paint') healEnd();
+    if (g && g.type === 'bpaint') brushEnd();
     ptrs.delete(e.pointerId);
     if (wasPan && !g.moved && performance.now() - g.t < 300) {
       const now = performance.now();
-      if (now - lastTap < 320 && lastTapPos && Math.hypot(e.clientX - lastTapPos.x, e.clientY - lastTapPos.y) < 30) {
+      if (vt.wb) { pickWB(e.clientX, e.clientY); lastTap = 0; }
+      else if (now - lastTap < 320 && lastTapPos && Math.hypot(e.clientX - lastTapPos.x, e.clientY - lastTapPos.y) < 30) {
         const sr = stage.getBoundingClientRect(), cx = sr.left + sr.width / 2, cy = sr.top + sr.height / 2;
         if (zoom.s > 1.05) zoom = { s: 1, x: 0, y: 0 };
         else { const ns = 2.5; zoom = { s: ns, x: -(e.clientX - cx) * (ns - 1), y: -(e.clientY - cy) * (ns - 1) }; }
@@ -272,14 +287,14 @@ new ResizeObserver(() => { layout(); }).observe(stage);
       } else { lastTap = now; lastTapPos = { x: e.clientX, y: e.clientY }; }
     }
     const wasPinch = g && g.type === 'pinch';
-    g = null; if (ptrs.size) { start(); if (wasPinch && g && g.type === 'paint') { healCancel(); g = { type: 'none' }; } }
+    g = null; if (ptrs.size) { start(); if (wasPinch && g && (g.type === 'paint' || g.type === 'bpaint')) { healCancel(); brushEnd(); g = { type: 'none' }; } }
   };
   stage.addEventListener('pointerup', up); stage.addEventListener('pointercancel', up);
   stage.addEventListener('wheel', (e) => {
     if (!master || tab === 'crop') return;
     e.preventDefault();
     const sr = stage.getBoundingClientRect(), cx = sr.left + sr.width / 2, cy = sr.top + sr.height / 2;
-    const ns = clamp(zoom.s * Math.exp(-e.deltaY * 0.0015), 1, 8), k = ns / zoom.s;
+    const ns = clamp(zoom.s * Math.exp(-e.deltaY * 0.0015), 1, 14), k = ns / zoom.s;
     zoom.x = (e.clientX - cx) - ((e.clientX - cx) - zoom.x) * k; zoom.y = (e.clientY - cy) - ((e.clientY - cy) - zoom.y) * k;
     zoom.s = ns; if (ns === 1) { zoom.x = 0; zoom.y = 0; }
     applyView();
@@ -385,6 +400,7 @@ function panelLight(f) {
 
 function panelColor(f) {
   f.appendChild(sec('Cân bằng trắng'));
+  { const r = h('div', 'row'), a = h('button', 'chip' + (vt.wb ? ' on' : ''), '◎ Chấm cân bằng trắng'), b = h('button', 'chip', 'Tự động'); a.onclick = () => { vt.wb = !vt.wb; if (vt.wb) toast('Chạm vào chỗ xám / trắng trung tính trong ảnh'); renderPanel(); }; b.onclick = autoWB; r.append(a, b); f.appendChild(r); }
   f.appendChild(S('Nhiệt độ màu', 'temp', -100, 100, 1, { grad: TEMP_GRAD }));
   f.appendChild(S('Sắc thái', 'tint', -100, 100, 1, { grad: TINT_GRAD }));
   f.appendChild(sec('Màu sắc'));
@@ -536,17 +552,31 @@ function panelCurve(f) {
   r.appendChild(resetBtn('Đặt lại kênh này', () => { params.curve[sub.curve] = [[0, 0], [1, 1]]; commit(); drawCurve(); requestRender(); }));
   r.appendChild(resetBtn('Đặt lại tất cả', () => { params.curve = clone(DEF.curve); commit(); drawCurve(); requestRender(); }));
   f.appendChild(r);
+  f.appendChild(sec('Đường cong thông số'));
+  f.appendChild(S('Vùng sáng nhất', 'pcurve.hl', -100, 100, 1));
+  f.appendChild(S('Vùng sáng', 'pcurve.li', -100, 100, 1));
+  f.appendChild(S('Vùng tối', 'pcurve.da', -100, 100, 1));
+  f.appendChild(S('Vùng tối nhất', 'pcurve.sh', -100, 100, 1));
+  f.appendChild(S('Ranh giới tối', 'pcurve.s1', 5, 45, 1, { def: 25 }));
+  f.appendChild(S('Ranh giới giữa', 'pcurve.s2', 30, 70, 1, { def: 50 }));
+  f.appendChild(S('Ranh giới sáng', 'pcurve.s3', 55, 95, 1, { def: 75 }));
+  f.appendChild(h('div', 'note', 'Nâng/hạ riêng từng vùng sáng–tối, mượt hơn thanh Vùng sáng/Vùng tối ở tab Ánh sáng.'));
   setTimeout(() => { drawCurve(); scheduleHisto(); }, 0);
 }
 
 function panelDetail(f) {
   f.appendChild(sec('Làm nét'));
   f.appendChild(S('Số lượng', 'sharp', 0, 150, 1));
+  f.appendChild(S('Bán kính', 'sharpRadius', 0, 100, 1));
+  f.appendChild(S('Chi tiết mịn', 'sharpDetail', 0, 100, 1, { def: 50 }));
   f.appendChild(S('Mặt nạ cạnh', 'sharpMask', 0, 100, 1));
-  f.appendChild(h('div', 'note', 'Mặt nạ cạnh: kéo lên để chỉ làm nét các đường viền, tránh làm nổi nhiễu ở vùng phẳng.'));
+  f.appendChild(h('div', 'note', 'Bán kính: lớn hơn = làm nét các chi tiết to. Chi tiết mịn: thấp = bớt viền sáng quanh cạnh. Mặt nạ cạnh: chỉ làm nét đường viền, tránh làm nổi nhiễu vùng phẳng.'));
   f.appendChild(sec('Giảm nhiễu'));
   f.appendChild(S('Độ sáng', 'nrL', 0, 100, 1));
+  f.appendChild(S('Giữ chi tiết (sáng)', 'nrLD', 0, 100, 1, { def: 50 }));
+  f.appendChild(S('Giữ tương phản (sáng)', 'nrLCo', 0, 100, 1));
   f.appendChild(S('Màu sắc', 'nrC', 0, 100, 1));
+  f.appendChild(S('Giữ chi tiết (màu)', 'nrCD', 0, 100, 1, { def: 50 }));
   panelAiDenoise(f);
 }
 function panelFx(f) {
@@ -554,9 +584,28 @@ function panelFx(f) {
   f.appendChild(S('Lượng', 'vigAmt', -100, 100, 1));
   f.appendChild(S('Điểm giữa', 'vigMid', 0, 100, 1));
   f.appendChild(S('Độ mờ viền', 'vigFeather', 0, 100, 1));
+  f.appendChild(S('Độ tròn', 'vigRound', 0, 100, 1));
+  f.appendChild(S('Bảo vệ vùng sáng', 'vigHl', 0, 100, 1));
   f.appendChild(sec('Hạt phim'));
   f.appendChild(S('Lượng', 'grain', 0, 100, 1));
   f.appendChild(S('Cỡ hạt', 'grainSize', 0, 100, 1));
+  f.appendChild(S('Độ nhám', 'grainRough', 0, 100, 1, { def: 50 }));
+}
+function panelLens(f) {
+  f.appendChild(sec('Méo hình'));
+  f.appendChild(S('Sửa méo', 'lens.dist', -100, 100, 1));
+  f.appendChild(h('div', 'note', 'Kéo sang phải để sửa méo ống kính góc rộng (hình phồng), sang trái để sửa méo ngược. Nếu viền ảnh bị hở, tăng Phóng to bên dưới.'));
+  f.appendChild(S('Phóng to', 'lens.scale', 50, 150, 1, { def: 100 }));
+  f.appendChild(sec('Phối cảnh (giữ thẳng đứng)'));
+  f.appendChild(S('Dọc', 'lens.vert', -100, 100, 1));
+  f.appendChild(S('Ngang', 'lens.horiz', -100, 100, 1));
+  f.appendChild(h('div', 'note', 'Dọc: chỉnh tòa nhà bị đổ khi chụp ngước lên. Ngang: chỉnh khi chụp chéo.'));
+  f.appendChild(sec('Viền màu'));
+  f.appendChild(S('Đỏ / Lục lam', 'lens.caRC', -100, 100, 1));
+  f.appendChild(S('Lam / Vàng', 'lens.caBY', -100, 100, 1));
+  f.appendChild(S('Khử viền tím / xanh', 'lens.defringe', 0, 100, 1));
+  f.appendChild(h('div', 'note', 'Dùng khi thấy viền đỏ/xanh quanh các cạnh tương phản cao, nhất là ở góc ảnh (phóng to xem rõ hơn).'));
+  const r = h('div', 'row'); r.appendChild(resetBtn('Đặt lại ống kính', () => { params.lens = clone(DEF.lens); commit(); renderPanel(); requestRender(); })); f.appendChild(r);
 }
 
 /* ------------------------------ cat / xoay ------------------------------ */
@@ -647,8 +696,9 @@ let odrag = null;
 function drawOverlay() {
   overlay.innerHTML = '';
   if (!master || showBefore) return;
+  drawProbeMark();
   if (tab === 'crop') drawCropOverlay();
-  else if (tab === 'mask') drawMaskOverlay();
+  else if (tab === 'mask') { drawMaskOverlay(); drawBrushRing(); }
   else if (tab === 'heal') drawHealOverlay();
 }
 function handle(parent, cx, cy, key, r) {
@@ -788,15 +838,16 @@ function panelMask(f) {
   a1.onclick = () => add('lin'); a2.onclick = () => add('rad');
   r.append(a1, a2); f.appendChild(r);
   const r2 = h('div', 'row'); r2.style.marginTop = '6px';
-  const a3 = h('button', 'chip', '+ Chủ thể (AI)'), a4 = h('button', 'chip', '+ Hậu cảnh (AI)');
-  a3.onclick = () => addAiMask('subject'); a4.onclick = () => addAiMask('bg');
-  r2.append(a3, a4); f.appendChild(r2);
+  const a3 = h('button', 'chip', '+ Chủ thể (AI)'), a4 = h('button', 'chip', '+ Hậu cảnh (AI)'), a5 = h('button', 'chip on', '+ Cọ tô');
+  a3.onclick = () => addAiMask('subject'); a4.onclick = () => addAiMask('bg'); a5.onclick = () => addBrushMask();
+  r2.append(a5, a3, a4); f.appendChild(r2);
   if (!params.masks.length) { f.appendChild(h('div', 'note', 'AI tự tách chủ thể hoặc hậu cảnh để chỉnh riêng. Hoặc thêm "Dải chuyển" (làm tối/sáng bầu trời, nền…) hoặc "Hình tròn" (làm sáng chủ thể, tối viền…), rồi kéo các chấm trên ảnh để đặt vị trí.')); return; }
   if (sub.mask >= params.masks.length || sub.mask < 0) sub.mask = 0;
-  const items = params.masks.map((m, i) => [i, (m.type === 'ai' ? (m.kind === 'bg' ? 'Hậu cảnh ' : 'Chủ thể ') : m.type === 'lin' ? 'Dải ' : 'Tròn ') + (i + 1)]);
+  const items = params.masks.map((m, i) => [i, (m.type === 'ai' ? (m.kind === 'brush' ? 'Cọ ' : m.kind === 'bg' ? 'Hậu cảnh ' : 'Chủ thể ') : m.type === 'lin' ? 'Dải ' : 'Tròn ') + (i + 1)]);
   f.appendChild(h('div', '', '')).style.height = '8px';
   f.appendChild(chips(items, sub.mask, (i) => { sub.mask = i; renderPanel(); drawOverlay(); }));
   const i = sub.mask, m = params.masks[i];
+  if (isBrushMask(m)) brushPanel(f, m, i);
   f.appendChild(sec('Điều chỉnh trong vùng chọn'));
   maskAdjPanel(f, i, m);
   if (m.type === 'ai') aiMaskPanel(f, m, i);
@@ -953,7 +1004,7 @@ function renderPanel() {
   const top = panel.scrollTop;
   panel.innerHTML = '';
   const f = document.createDocumentFragment();
-  ({ light: panelLight, color: panelColor, grade: panelGrade, curve: panelCurve, detail: panelDetail, fx: panelFx, mask: panelMask, heal: panelHeal, crop: panelCrop, preset: panelPreset })[tab](f);
+  ({ light: panelLight, color: panelColor, grade: panelGrade, curve: panelCurve, detail: panelDetail, lens: panelLens, fx: panelFx, mask: panelMask, heal: panelHeal, crop: panelCrop, preset: panelPreset, snap: panelSnap })[tab](f);
   panel.appendChild(f);
   panel.scrollTop = top;
   $('#tabs').querySelectorAll('.tab').forEach((b) => b.classList.toggle('on', b.dataset.id === tab));
@@ -972,7 +1023,7 @@ function setTab(id) {
   TABS.forEach((x) => { const b = h('button', 'tab', svgI(x.icon) + '<span>' + x.name + '</span>'); b.dataset.id = x.id; b.onclick = () => setTab(x.id); t.appendChild(b); });
   $('#btnOpen').innerHTML = svgI('open'); $('#btnUndo').innerHTML = svgI('undo'); $('#btnRedo').innerHTML = svgI('redo');
   $('#btnBefore').innerHTML = svgI('before'); $('#btnHisto').innerHTML = svgI('histo'); $('#btnMenu').innerHTML = svgI('more');
-  $('#logo').innerHTML = '<svg viewBox="0 0 100 100"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7cc0ff"/><stop offset="1" stop-color="#2f7fd8"/></linearGradient></defs><circle cx="50" cy="50" r="44" fill="none" stroke="url(#lg)" stroke-width="6"/><g stroke="url(#lg)" stroke-width="5" stroke-linecap="round" fill="none"><path d="M50 6 L68 40"/><path d="M89 28 L51 36"/><path d="M89 72 L63 52"/><path d="M50 94 L32 60"/><path d="M11 72 L49 64"/><path d="M11 28 L37 48"/></g></svg>';
+  $('#logo').innerHTML = '<img src="logo.png" alt="Camera Raw Mobile">';
 })();
 
 /* ------------------------------ nap anh ------------------------------ */
@@ -980,10 +1031,12 @@ function previewSide() {
   const r = stage.getBoundingClientRect(), d = Math.min(window.devicePixelRatio || 1, 2.5);
   return clamp(Math.ceil(Math.max(r.width, r.height) * d), 1024, 2048);
 }
-async function setMaster(bmp, name) {
+async function setMaster(bmp, name, blob, exif) {
   resetTools();
+  curExif = exif || null;
   master = bmp; fileName = (name || 'anh').replace(/\.[^.]+$/, '');
   params = defaultParams(); hist = []; hi = -1; zoom = { s: 1, x: 0, y: 0 };
+  const restored = await projOpen(name, blob);
   sub = { hsl: 'h', zone: 'sh', curve: 'rgb', mask: -1 };
   document.body.classList.remove('noimg'); $('#empty').hidden = true;
   if (!eng) {
@@ -994,8 +1047,9 @@ async function setMaster(bmp, name) {
   eng.setSource(master, previewSide());
   thumbSrcKey = '';
   commit();
-  tab = 'light'; renderPanel();
+  tab = startTab || 'light'; startTab = null; renderPanel();
   layout(); requestRender();
+  if (restored) toast('Đã khôi phục chỉnh sửa trước đó', 'Bắt đầu lại', () => { params = defaultParams(); resetTools(); reuploadSource(); commit(); renderPanel(); requestRender(); });
 }
 /* File RAW (CR2/NEF/ARW...): trinh duyet khong doc duoc -> lay ban JPEG xem truoc lon nhat nhung trong file */
 async function rawPreview(blob) {
@@ -1013,39 +1067,51 @@ async function rawPreview(blob) {
   }
   return best;
 }
-async function loadBlob(blob, name) {
+async function loadBlob(blob, name, exif, keep) {
   try {
+    if (!keep) endSession();
     toast('Đang mở ảnh…');
     let bmp;
     try { bmp = await createImageBitmap(blob); }
     catch (err) { bmp = await rawPreview(blob); if (!bmp) throw err; }
-    await setMaster(bmp, name);
+    await setMaster(bmp, name, blob, exif);
     $('#toast').hidden = true;
-  } catch (e) { toast('Không đọc được ảnh này (' + (e && e.message ? e.message : 'lỗi') + ')'); }
+    return true;
+  } catch (e) { toast('Không đọc được ảnh này (' + (e && e.message ? e.message : 'lỗi') + ')'); return false; }
 }
-async function loadUrl(url, name) {
-  try { const r = await fetch(url); await loadBlob(await r.blob(), name); } catch (e) { toast('Không mở được ảnh'); }
+async function loadUrl(url, name, exif) {
+  try { const r = await fetch(url); await loadBlob(await r.blob(), name, exif); } catch (e) { toast('Không mở được ảnh'); }
 }
+window.onAnhTien = (i, n) => toast('Đang đọc ảnh ' + i + '/' + n + '…');
 window.onAnhChon = (j) => {
   const o = typeof j === 'string' ? JSON.parse(j) : j;
   if (!o || o.error) { toast((o && o.error) || 'Không mở được ảnh'); return; }
   if (o.cancel) return;
-  loadUrl(o.url, o.name);
+  if (o.multi) { startSession(o.multi.map((x) => ({ url: x.url, name: x.name, exif: x.exif }))); if (o.skipped) toast('Có ' + o.skipped + ' ảnh không đọc được, đã bỏ qua'); return; }
+  loadUrl(o.url, o.name, o.exif);
 };
 function pickImage() {
   if (AND && AND.chonAnh) AND.chonAnh();
   else $('#file').click();
 }
-$('#file').onchange = (e) => { const f = e.target.files[0]; if (f) loadBlob(f, f.name); e.target.value = ''; };
-$('#btnPick').onclick = pickImage; $('#btnOpen').onclick = pickImage;
+$('#file').multiple = true;
+$('#file').onchange = (e) => {
+  const fs = Array.from(e.target.files || []);
+  if (fs.length > 1) startSession(fs.slice(0, 40).map((f) => ({ file: f, name: f.name })));
+  else if (fs[0]) loadBlob(fs[0], fs[0].name);
+  e.target.value = '';
+};
+$('#btnPick').onclick = pickImage; $('#btnOpen').onclick = () => goHome();
 ['dragover', 'drop'].forEach((ev) => document.addEventListener(ev, (e) => { e.preventDefault(); if (ev === 'drop' && e.dataTransfer.files[0]) loadBlob(e.dataTransfer.files[0], e.dataTransfer.files[0].name); }));
 if (AND) $('#webHint').style.display = 'none';
+if (AND && AND.moHinhCo) { $('#btnAi').hidden = false; $('#btnAi').onclick = () => modelManager(); }
 
 /* ------------------------------ xuat anh ------------------------------ */
-async function exportDialog() {
+async function exportDialog(batch) {
   if (!master) return;
   const o = await modal((box, close) => {
-    box.appendChild(h('h3', '', 'Lưu ảnh'));
+    box.appendChild(h('h3', '', batch ? 'Xuất ' + batch.length + ' ảnh' : 'Lưu ảnh'));
+    if (batch) box.appendChild(h('p', 'note', 'Mỗi ảnh được xuất theo chỉnh sửa riêng của nó (kể cả khung cắt). Ảnh chưa chỉnh sẽ xuất như bản gốc.'));
     let q = 92, side = 0;
     const [fw, fh] = frameSize(master.width, master.height, params.geo.rot);
     const full = Math.max(fw * params.geo.crop.w, fh * params.geo.crop.h);
@@ -1069,7 +1135,7 @@ async function exportDialog() {
     let dr = false;
     qt.onpointerdown = (e) => { dr = true; qt.setPointerCapture(e.pointerId); setQ(e); }; qt.onpointermove = (e) => { if (dr) setQ(e); }; qt.onpointerup = () => { dr = false; };
     box.appendChild(qs);
-    const cutIdx = params.masks.findIndex((m) => m.type === 'ai'); let cut = false;
+    const cutIdx = batch ? -1 : params.masks.findIndex((m) => m.type === 'ai'); let cut = false;
     if (cutIdx >= 0) { const tg = toggle('Nền trong suốt (PNG, giữ chủ thể)', false, () => { }); tg.onclick = () => { cut = !cut; tg.classList.toggle('on', cut); }; box.appendChild(tg); }
     const acts = h('div', 'acts');
     const no = h('button', 'btn', 'Huỷ'), ok = h('button', 'btn acc', 'Lưu ảnh');
@@ -1077,11 +1143,10 @@ async function exportDialog() {
     acts.append(no, ok); box.appendChild(acts);
   });
   if (!o) return;
-  runExport(o);
+  if (batch) runBatch(batch, o); else runExport(o);
 }
-async function runExport(o) {
-  const m = $('#modal'); m.hidden = false; m.innerHTML = '<div class="box"><h3><span class="spin"></span>Đang xử lý ảnh…</h3><p class="note">Việc này mất vài giây với ảnh lớn.</p></div>';
-  await new Promise((r) => setTimeout(r, 60));
+/* Ve anh da chinh o do phan giai xuat -> Blob (JPEG, hoac PNG neu cat nen) */
+async function renderExport(o) {
   let e2 = null, blob = null;
   try {
     const c = document.createElement('canvas');
@@ -1106,36 +1171,49 @@ async function runExport(o) {
       ag.putImageData(ad, 0, 0);
       blob = await new Promise((res) => A.toBlob(res, 'image/png'));
     } else blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', o.q));
-  } catch (err) {
-    m.hidden = true; m.innerHTML = '';
-    toast('Không xuất được ảnh: ' + (err && err.message ? err.message : 'lỗi bộ nhớ'));
-    if (e2) e2.destroy();
-    return;
-  }
+  } catch (err) { if (e2) e2.destroy(); throw err; }
   e2.destroy();
-  if (!blob) { m.hidden = true; m.innerHTML = ''; toast('Không xuất được ảnh'); return; }
-  const name = fileName + '_phongtoi_' + new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12) + (o.cut >= 0 ? '.png' : '.jpg');
-  try {
-    if (AND && AND.luuMoi) {
-      const buf = new Uint8Array(await blob.arrayBuffer());
-      AND.luuMoi(name);
-      const CH = 3 * 65536;
-      for (let i = 0; i < buf.length; i += CH) {
-        let s = ''; const end = Math.min(buf.length, i + CH);
-        for (let j = i; j < end; j += 24576) s += String.fromCharCode.apply(null, buf.subarray(j, Math.min(end, j + 24576)));
-        AND.luuPhan(btoa(s));
-      }
-      m.hidden = true; m.innerHTML = '';
-      AND.luuXong();                          // ket qua tra ve qua window.onLuuXong
-    } else {
-      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
-      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
-      m.hidden = true; m.innerHTML = ''; toast('Đã xuất ảnh (' + Math.round(blob.size / 1024) + ' KB)');
+  if (!blob) throw new Error('Không tạo được ảnh');
+  return blob;
+}
+const exportFileName = (o, tag) => fileName + '_phongtoi_' + new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12) + (tag || '') + (o.cut >= 0 ? '.png' : '.jpg');
+let saveWait = null;
+/* Luu mot Blob: tren Android vao thu vien anh (kem EXIF goc), tren web thi tai xuong. Tra ve {ok,error?} */
+async function saveOut(blob, name) {
+  if (AND && AND.luuMoi) {
+    const buf = new Uint8Array(await blob.arrayBuffer());
+    const done = new Promise((res) => { saveWait = res; });
+    if (AND.datExif) AND.datExif(curExif ? JSON.stringify(curExif) : '');
+    AND.luuMoi(name);
+    const CH = 3 * 65536;
+    for (let i = 0; i < buf.length; i += CH) {
+      let s = ''; const end = Math.min(buf.length, i + CH);
+      for (let j = i; j < end; j += 24576) s += String.fromCharCode.apply(null, buf.subarray(j, Math.min(end, j + 24576)));
+      AND.luuPhan(btoa(s));
     }
+    AND.luuXong();                          // ket qua tra ve qua window.onLuuXong
+    return done;
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+  return { ok: true, kb: Math.round(blob.size / 1024) };
+}
+async function runExport(o) {
+  const m = $('#modal'); m.hidden = false; m.innerHTML = '<div class="box"><h3><span class="spin"></span>Đang xử lý ảnh…</h3><p class="note">Việc này mất vài giây với ảnh lớn.</p></div>';
+  await new Promise((r) => setTimeout(r, 60));
+  let blob;
+  try { blob = await renderExport(o); }
+  catch (err) { m.hidden = true; m.innerHTML = ''; toast('Không xuất được ảnh: ' + (err && err.message ? err.message : 'lỗi bộ nhớ')); return; }
+  try {
+    const r = await saveOut(blob, exportFileName(o));
+    m.hidden = true; m.innerHTML = '';
+    if (r.ok) toast(AND && AND.luuMoi ? 'Đã lưu vào thư viện ảnh' : 'Đã xuất ảnh (' + r.kb + ' KB)', AND && AND.chiaSe ? 'Chia sẻ' : null, AND && AND.chiaSe ? () => AND.chiaSe() : null);
+    else toast('Không lưu được: ' + (r.error || 'lỗi'));
   } catch (err) { m.hidden = true; m.innerHTML = ''; toast('Lỗi khi lưu ảnh'); }
 }
 window.onLuuXong = (j) => {
   const o = typeof j === 'string' ? JSON.parse(j) : j;
+  if (saveWait) { const r = saveWait; saveWait = null; r(o || { ok: false }); return; }
   if (o && o.ok) toast('Đã lưu vào thư viện ảnh', 'Chia sẻ', () => AND && AND.chiaSe && AND.chiaSe());
   else toast('Không lưu được: ' + ((o && o.error) || 'lỗi'));
 };
@@ -1157,11 +1235,15 @@ $('#btnMenu').onclick = () => {
   const mn = $('#menu'); mn.hidden = false; mn.innerHTML = '<div class="m"></div>';
   const m = $('.m', mn);
   const items = [
+    ['Về trang chủ', () => goHome()],
+    ...(session ? [['Chỉnh nhiều ảnh…', () => sessionMenu()]] : []),
     ['Chọn ảnh khác', pickImage],
     ['Sao chép chỉnh sửa', () => { clipboard = clone(params); delete clipboard.geo; delete clipboard.masks; delete clipboard.heal; toast('Đã sao chép chỉnh sửa'); }],
     ['Dán chỉnh sửa', () => { if (!clipboard) { toast('Chưa sao chép gì'); return; } const g = params.geo, ms = params.masks, hl = params.heal; params = mergeParams(clipboard); params.geo = g; params.masks = ms; params.heal = hl; commit(); renderPanel(); requestRender(); }],
     ['Lưu thành cài sẵn…', saveAsPreset],
     ['Đặt lại tất cả', async () => { if (await askConfirm('Đặt lại tất cả chỉnh sửa?', 'Ảnh sẽ trở về trạng thái ban đầu (có thể hoàn tác).', 'Đặt lại')) { params = defaultParams(); syncHeal(); commit(); renderPanel(); layout(); requestRender(); } }],
+    ...(AND && AND.moHinhCo ? [['Mô hình AI (tải về máy)', () => modelManager()]] : []),
+    ['Cài đặt / cập nhật tài nguyên', () => settingsDialog()],
     ['Kiểm tra cập nhật', () => checkUpdate(false)],
     ['Giới thiệu', about]
   ];
@@ -1170,7 +1252,7 @@ $('#btnMenu').onclick = () => {
 };
 function about() {
   modal((box, close) => {
-    box.appendChild(h('h3', '', 'Phòng Tối'));
+    box.appendChild(h('h3', '', 'Camera Raw Mobile'));
     box.appendChild(h('p', 'note', 'Chỉnh ảnh kiểu Camera Raw: phơi sáng, vùng sáng/tối, trộn màu HSL, phối màu, đường cong, làm nét, giảm nhiễu, vignette, hạt phim, mặt nạ cục bộ và cắt xoay. Ảnh được xử lý hoàn toàn trên máy, không gửi đi đâu; app chỉ dùng mạng để kiểm tra bản cập nhật.'));
     if (AND && AND.phienBan) { try { box.appendChild(h('p', 'note', 'Phiên bản ' + JSON.parse(AND.phienBan()).name)); } catch (e) { } }
     box.appendChild(h('p', 'note', 'Mẹo: giữ nút "so sánh" để xem ảnh gốc • chạm đúp nhãn thanh trượt để về 0 • chụm 2 ngón để phóng to.'));
@@ -1202,7 +1284,7 @@ window.onCapNhat = (o) => {
   } else if (o.state === 'progress') {
     toast('Đang tải bản mới… ' + o.pct + '%');
   } else if (o.state === 'permission') {
-    toast('Hãy cho phép Phòng Tối cài ứng dụng, rồi quay lại và bấm "Kiểm tra cập nhật" lần nữa');
+    toast('Hãy cho phép Camera Raw Mobile cài ứng dụng, rồi quay lại và bấm "Kiểm tra cập nhật" lần nữa');
   } else if (o.state === 'installing') {
     toast('Android sẽ hỏi xác nhận cài đặt…');
   } else if (o.state === 'error') {
